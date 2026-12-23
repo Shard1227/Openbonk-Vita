@@ -1,0 +1,114 @@
+name: Build OpenBonk Vita VPK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-vpk:
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:2026.08
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate CMakeLists.txt
+        id: locate
+        run: |
+          set -euo pipefail
+          CMAKE_PATH="$(find . -maxdepth 4 -type f -name 'CMakeLists.txt' -not -path '*/.git/*' | sort | head -n 1)"
+          if [ -z "$CMAKE_PATH" ]; then
+            echo "::error::Could not find CMakeLists.txt anywhere in the repository."
+            echo "Files found in repository:"
+            find . -maxdepth 4 -not -path '*/.git/*' | sort
+            exit 1
+          fi
+          SRC_DIR="$(dirname "$CMAKE_PATH")"
+          echo "Found CMakeLists.txt at: $CMAKE_PATH"
+          echo "src_dir=$SRC_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Cache VitaGL & dependencies
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: .vita-deps-prefix
+          key: vitasdk-2026.08-vitagl-v1-${{ runner.os }}
+
+      - name: Install Vita libraries (taihen, SceShaccCgExt, vitaShaRK, math-neon, vitaGL)
+        run: |
+          set -euo pipefail
+          export PATH="$VITASDK/bin:$PATH"
+          PREFIX="$GITHUB_WORKSPACE/.vita-deps-prefix"
+
+          if [ "${{ steps.deps-cache.outputs.cache-hit }}" = "true" ] && [ -d "$PREFIX/lib" ] && [ -d "$PREFIX/include" ]; then
+            echo "Restoring cached VitaGL libraries into $VITASDK/arm-vita-eabi/"
+            cp -rn "$PREFIX/lib/." "$VITASDK/arm-vita-eabi/lib/"
+            cp -rn "$PREFIX/include/." "$VITASDK/arm-vita-eabi/include/"
+            exit 0
+          fi
+
+          # Try fast prebuilt packages via vdpm first when available
+          if command -v vdpm >/dev/null 2>&1; then
+            vdpm install taihen SceShaccCgExt vitaShaRK libmathneon vitaGL || true
+          fi
+
+          mkdir -p /tmp/deps
+          cd /tmp/deps
+
+          build_if_missing() {
+            local lib_file="$1"
+            local repo_url="$2"
+            local dir_name="$3"
+            local make_args="$4"
+            if [ ! -f "$VITASDK/arm-vita-eabi/lib/$lib_file" ]; then
+              echo "Building $dir_name from source..."
+              rm -rf "$dir_name"
+              git clone --depth 1 "$repo_url" "$dir_name"
+              # shellcheck disable=SC2086
+              make -B -C "$dir_name" $make_args -j"$(nproc)"
+              # shellcheck disable=SC2086
+              make -C "$dir_name" $make_args install
+            else
+              echo "$lib_file already installed; skipping source build."
+            fi
+          }
+
+          # Dependency order: taihen -> SceShaccCgExt -> vitaShaRK -> math-neon -> vitaGL
+          build_if_missing "libtaihen_stub.a"      "https://github.com/yifanlu/taihen.git"                "taihen"        ""
+          build_if_missing "libSceShaccCgExt.a"    "https://github.com/Rinnegatamante/SceShaccCgExt.git"  "SceShaccCgExt" ""
+          build_if_missing "libvitashark.a"        "https://github.com/Rinnegatamante/vitaShaRK.git"      "vitaShaRK"     ""
+          build_if_missing "libmathneon.a"         "https://github.com/Rinnegatamante/math-neon.git"      "math-neon"     ""
+          build_if_missing "libvitaGL.a"           "https://github.com/Rinnegatamante/vitaGL.git"         "vitaGL"        "NO_DEBUG=1"
+
+          # Stage installed libraries & headers for actions/cache
+          mkdir -p "$PREFIX/lib" "$PREFIX/include"
+          for f in libtaihen_stub.a libSceShaccCgExt.a libvitashark.a libmathneon.a libvitaGL.a; do
+            [ -f "$VITASDK/arm-vita-eabi/lib/$f" ] && cp -f "$VITASDK/arm-vita-eabi/lib/$f" "$PREFIX/lib/"
+          done
+          for h in vitaGL.h vitashark.h math_neon.h taihen.h shacccg_ext.h; do
+            [ -f "$VITASDK/arm-vita-eabi/include/$h" ] && cp -f "$VITASDK/arm-vita-eabi/include/$h" "$PREFIX/include/"
+          done
+          for d in GL; do
+            [ -d "$VITASDK/arm-vita-eabi/include/$d" ] && cp -rf "$VITASDK/arm-vita-eabi/include/$d" "$PREFIX/include/"
+          done
+
+      - name: Compile openbonk_vita.vpk
+        run: |
+          set -euo pipefail
+          export PATH="$VITASDK/bin:$PATH"
+          SRC_DIR="${{ steps.locate.outputs.src_dir }}"
+          cmake -S "$SRC_DIR" -B build-vita \
+            -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-vita -j"$(nproc)"
+          ls -lh build-vita/openbonk_vita.vpk
+
+      - name: Upload VPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openbonk_vita-vpk
+          path: build-vita/openbonk_vita.vpk
+          if-no-files-found: error
