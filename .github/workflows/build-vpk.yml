@@ -1,0 +1,141 @@
+name: Build OpenBonk Vita VPK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-vpk:
+    runs-on: ubuntu-latest
+    container:
+      image: vitasdk/vitasdk:2026.08
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Locate CMakeLists.txt
+        id: locate
+        run: |
+          set -euo pipefail
+          CMAKE_PATH="$(find . -maxdepth 4 -type f -name 'CMakeLists.txt' -not -path '*/.git/*' | sort | head -n 1)"
+          if [ -z "$CMAKE_PATH" ]; then
+            echo "::error::Could not find CMakeLists.txt anywhere in the repository."
+            echo "Files found in repository:"
+            find . -maxdepth 4 -not -path '*/.git/*' | sort
+            exit 1
+          fi
+          SRC_DIR="$(dirname "$CMAKE_PATH")"
+          echo "Found CMakeLists.txt at: $CMAKE_PATH"
+          echo "src_dir=$SRC_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Cache VitaGL & dependencies
+        id: deps-cache
+        uses: actions/cache@v6
+        with:
+          path: .vita-deps-prefix
+          key: vitasdk-2026.08-vitagl-v2-${{ runner.os }}
+
+      - name: Install Vita libraries (taihen, SceShaccCgExt, vitaShaRK, libmathneon, vitaGL)
+        run: |
+          set -euo pipefail
+          export PATH="$VITASDK/bin:$PATH"
+          PREFIX="$GITHUB_WORKSPACE/.vita-deps-prefix"
+
+          if [ "${{ steps.deps-cache.outputs.cache-hit }}" = "true" ] && [ -d "$PREFIX/lib" ] && [ -d "$PREFIX/include" ]; then
+            echo "Restoring cached VitaGL libraries into $VITASDK/arm-vita-eabi/"
+            cp -rf "$PREFIX/lib/." "$VITASDK/arm-vita-eabi/lib/"
+            cp -rf "$PREFIX/include/." "$VITASDK/arm-vita-eabi/include/"
+            exit 0
+          fi
+
+          # Prefer fast prebuilt hardfp packages via vdpm (non-interactive)
+          if command -v vdpm >/dev/null 2>&1; then
+            yes | vdpm install taihen SceShaccCgExt vitaShaRK libmathneon vitaGL || true
+          fi
+
+          mkdir -p /tmp/deps
+          cd /tmp/deps
+
+          # 1. taiHEN (CMake project — NOT Make)
+          if [ ! -f "$VITASDK/arm-vita-eabi/lib/libtaihen_stub.a" ]; then
+            echo "Building taiHEN from source (CMake)..."
+            rm -rf taiHEN
+            git clone --depth 1 https://github.com/yifanlu/taiHEN.git taiHEN
+            cmake -S taiHEN -B taiHEN/build \
+              -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake"
+            cmake --build taiHEN/build -j"$(nproc)"
+            cmake --install taiHEN/build
+          fi
+
+          # 2. SceShaccCgExt (bythos14, CMake project — NOT Rinnegatamante / NOT Make)
+          if [ ! -f "$VITASDK/arm-vita-eabi/lib/libSceShaccCgExt.a" ]; then
+            echo "Building SceShaccCgExt from source (CMake)..."
+            rm -rf SceShaccCgExt
+            git clone --depth 1 https://github.com/bythos14/SceShaccCgExt.git SceShaccCgExt
+            cmake -S SceShaccCgExt -B SceShaccCgExt/build \
+              -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake"
+            cmake --build SceShaccCgExt/build -j"$(nproc)"
+            cmake --install SceShaccCgExt/build
+          fi
+
+          # 3. vitaShaRK (Make, requires SceShaccCgExt first)
+          if [ ! -f "$VITASDK/arm-vita-eabi/lib/libvitashark.a" ]; then
+            echo "Building vitaShaRK from source..."
+            rm -rf vitaShaRK
+            git clone --depth 1 https://github.com/Rinnegatamante/vitaShaRK.git vitaShaRK
+            make -B -C vitaShaRK -j"$(nproc)"
+            make -C vitaShaRK install
+          fi
+
+          # 4. math-neon (Make; vdpm package name is libmathneon)
+          if [ ! -f "$VITASDK/arm-vita-eabi/lib/libmathneon.a" ]; then
+            echo "Building math-neon from source..."
+            rm -rf math-neon
+            git clone --depth 1 https://github.com/Rinnegatamante/math-neon.git math-neon
+            make -B -C math-neon -j"$(nproc)"
+            make -C math-neon install
+          fi
+
+          # 5. vitaGL (Make; hardfp to match vitasdk/vitasdk:2026.08)
+          if [ ! -f "$VITASDK/arm-vita-eabi/lib/libvitaGL.a" ]; then
+            echo "Building vitaGL from source..."
+            rm -rf vitaGL
+            git clone --depth 1 https://github.com/Rinnegatamante/vitaGL.git vitaGL
+            make -B -C vitaGL NO_DEBUG=1 HAVE_SHARK=1 -j"$(nproc)"
+            make -C vitaGL NO_DEBUG=1 HAVE_SHARK=1 install
+          fi
+
+          # Stage installed libraries & headers for actions/cache
+          mkdir -p "$PREFIX/lib" "$PREFIX/include"
+          for f in libtaihen_stub.a libSceShaccCgExt.a libvitashark.a libmathneon.a libvitaGL.a; do
+            [ -f "$VITASDK/arm-vita-eabi/lib/$f" ] && cp -f "$VITASDK/arm-vita-eabi/lib/$f" "$PREFIX/lib/"
+          done
+          for h in vitaGL.h vitashark.h math_neon.h taihen.h shacccg_ext.h; do
+            [ -f "$VITASDK/arm-vita-eabi/include/$h" ] && cp -f "$VITASDK/arm-vita-eabi/include/$h" "$PREFIX/include/"
+          done
+          for d in GL; do
+            [ -d "$VITASDK/arm-vita-eabi/include/$d" ] && cp -rf "$VITASDK/arm-vita-eabi/include/$d" "$PREFIX/include/"
+          done
+
+      - name: Compile openbonk_vita.vpk
+        run: |
+          set -euo pipefail
+          export PATH="$VITASDK/bin:$PATH"
+          SRC_DIR="${{ steps.locate.outputs.src_dir }}"
+          cmake -S "$SRC_DIR" -B build-vita \
+            -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-vita -j"$(nproc)"
+          ls -lh build-vita/openbonk_vita.vpk
+
+      - name: Upload VPK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: openbonk_vita-vpk
+          path: build-vita/openbonk_vita.vpk
+          if-no-files-found: error
