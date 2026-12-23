@@ -8,6 +8,12 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
+#ifdef __vita__
+// Ensure sufficient user heap for vitaGL + 28 mesh slots + 21 chars + SFX, and safe main stack.
+int _newlib_heap_size_user = 192 * 1024 * 1024;
+unsigned int sceUserMainThreadStackSize = 2 * 1024 * 1024;
+#endif
+
 namespace {
 
 static constexpr SceUInt32 EF_WORK_START_W0 = (1u << 0);
