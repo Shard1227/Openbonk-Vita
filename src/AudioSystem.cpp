@@ -130,7 +130,7 @@ bool AudioSystem::init() {
     for (auto& v : gVoices) v = SfxVoice{};
     int vol[2] = {SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB};
     gMixPort = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_BGM, kMixFrames, 44100, SCE_AUDIO_OUT_MODE_STEREO);
-    if (gMixPort >= 0) sceAudioOutSetVolume(gMixPort, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vol);
+    if (gMixPort >= 0) sceAudioOutSetVolume(gMixPort, static_cast<SceAudioOutChannelFlag>(SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH), vol);
 #endif
     return true;
 }
