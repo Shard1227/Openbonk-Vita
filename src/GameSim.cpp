@@ -542,8 +542,8 @@ void GameSim::step(float dt, const InputState& in) {
         constexpr int kCharCount = static_cast<int>(CharId::COUNT);
         if (in.rightPressed) selectedCharIdx_ = (selectedCharIdx_ + 1) % kCharCount;
         if (in.leftPressed) selectedCharIdx_ = (selectedCharIdx_ + kCharCount - 1) % kCharCount;
-        if (in.downPressed) selectedCharIdx_ = (selectedCharIdx_ + 5) % kCharCount;
-        if (in.upPressed) selectedCharIdx_ = (selectedCharIdx_ + kCharCount - 5) % kCharCount;
+        if (in.downPressed) selectedCharIdx_ = (selectedCharIdx_ + 4) % kCharCount;
+        if (in.upPressed) selectedCharIdx_ = (selectedCharIdx_ + kCharCount - 4) % kCharCount;
         if (in.cancelPressed) { mode_ = GameMode::Title; return; }
         CharId sel = static_cast<CharId>(selectedCharIdx_);
         if (in.interactPressed) tryUnlockCharacter(sel);
@@ -1347,6 +1347,7 @@ void GameSim::damageEnemy(int idx, float baseDmg, const Vec3& hitDir, float knoc
     if (e.bossShieldTimer > 0.0f) return; // Shield pylon active
 
     float dmg = baseDmg;
+    bool didCrit = false;
     if (e.marked) dmg *= 1.5f;
 
     if (player_.stats.critChance > 0.0f) {
@@ -1354,6 +1355,7 @@ void GameSim::damageEnemy(int idx, float baseDmg, const Vec3& hitDir, float knoc
         float rem = player_.stats.critChance - guaranteed;
         int crits = guaranteed + ((randFloat() < rem) ? 1 : 0);
         if (crits > 0) {
+            didCrit = true;
             dmg *= std::pow(player_.stats.critDamageMult, static_cast<float>(crits));
             // Megabonk v1.0.49+ Mega-Crit: natural (+0.1% per 10% over 100%) OR Giant Fork (+14%/copy)
             int gfN = player_.items[static_cast<int>(ItemId::GiantFork)];
@@ -1474,7 +1476,7 @@ void GameSim::damageEnemy(int idx, float baseDmg, const Vec3& hitDir, float knoc
         }
         // GrandmasSecretTonic (50% explode on crit)
         int gstN = player_.items[static_cast<int>(ItemId::GrandmasSecretTonic)];
-        if (gstN > 0 && player_.stats.critChance > 0.0f && randFloat() < 0.50f) {
+        if (gstN > 0 && didCrit && randFloat() < 0.50f) {
             float rad = std::clamp((3.0f + static_cast<float>(gstN)) * player_.stats.sizeMult, 1.0f, 8.0f);
             for (int j = 0; j < MAX_ENEMIES; ++j) {
                 if (enemies_[j].active && j != idx && (enemies_[j].pos - e.pos).lengthSqXZ() <= rad * rad) {
@@ -1837,6 +1839,21 @@ void GameSim::stepEnemiesRange(float dt, int startIdx, int endIdx, PhysicsReduct
 
         if (e.flashTimer > 0.0f) e.flashTimer -= dt;
         if (e.freezeTimer > 0.0f) e.freezeTimer -= dt;
+        if (e.burnTimer > 0.0f) {
+            e.burnTimer -= dt;
+            if (tickCounter_ % 60 == static_cast<uint32_t>(i % 60)) {
+                float burnDmg = 0.85f * (8.0f + static_cast<float>(player_.level)) * computeEffectiveDamageMult();
+                if (out.deferredCount < 256) out.deferredDmg[out.deferredCount++] = {i, burnDmg, 0.0f, 0.0f, 0.0f, false};
+            }
+        }
+        if (e.bloodmarkTimer > 0.0f) {
+            e.bloodmarkTimer -= dt;
+            if (e.bloodmarkTimer <= 0.0f && e.bloodmarkStacks > 0) {
+                float bmDmg = static_cast<float>(e.bloodmarkStacks) * (6.0f + static_cast<float>(player_.level)) * computeEffectiveDamageMult();
+                e.bloodmarkStacks = 0;
+                if (out.deferredCount < 256) out.deferredDmg[out.deferredCount++] = {i, bmDmg, 0.0f, 0.0f, 0.0f, false};
+            }
+        }
         if (e.poisonTimer > 0.0f) {
             e.poisonTimer -= dt;
             if (e.bossShieldTimer <= 0.0f) {
@@ -2167,7 +2184,8 @@ void GameSim::updateStructures(float dt, const InputState& in) {
                         34123, 40037
                     };
                     int cc = player_.items[static_cast<int>(ItemId::CreditCard)];
-                    int nextPaidIdx = player_.chestsOpened + 1;
+                    player_.paidChestsOpened++;
+                    int nextPaidIdx = player_.paidChestsOpened;
                     int baseNext = (nextPaidIdx < 33) ? kPaidChestCost[nextPaidIdx]
                                                       : static_cast<int>(player_.chestCost * 1.18f);
                     player_.chestCost = static_cast<int>(std::round(static_cast<float>(baseNext) * (1.0f + 0.10f * static_cast<float>(cc))));
@@ -2369,8 +2387,11 @@ void GameSim::rollOffers(bool isShrine, bool guaranteedLegendary) {
         for (int k = 1; k <= player_.items[static_cast<int>(ItemId::PotStainlessSteel)]; ++k) potCap += std::max(2, 11 - k);
         int hatCap = 99;
         for (int k = 1; k <= player_.items[static_cast<int>(ItemId::WizardsHat)]; ++k) hatCap += std::max(2, 11 - k);
+        // Caps enforced below when rolling weapon/tome upgrade slots
         (void)potCap; (void)hatCap;
         if (anvilN > 0 && !isShrine) mult *= (1.0f + 0.12f * static_cast<float>(anvilN));
+        int wrenchN = player_.items[static_cast<int>(ItemId::Wrench)];
+        if (wrenchN > 0 && isShrine) mult *= (1.0f + 0.075f * static_cast<float>(wrenchN));
 
         if (isShrine && i == 2) {
             int iid = static_cast<int>(rollWeightedItem());

@@ -296,7 +296,11 @@ void RendererGL::loadOptionalAssets() {
     static const char* kSlotNames[static_cast<int>(AssetSlot::COUNT)] = {
         "player", "goblin", "skeleton", "baneling", "elite",
         "miniboss", "boss", "shrine", "chest", "pot", "portal",
-        "tree", "rock", "log"
+        "tree", "rock", "log",
+        "shrine_gold", "shrine_challenge", "shrine_succ", "shrine_curse",
+        "shrine_moai", "shrine_greed", "pot_silver", "chest_free",
+        "boss_chadbark", "boss_anubis", "boss_barkvader",
+        "xp_orb", "gold_orb", "powerup"
     };
 #ifdef __vita__
     FILE* alog = std::fopen("ux0:/data/openbonk/assets_log.txt", "w");
@@ -758,20 +762,22 @@ void RendererGL::drawStructures(const GameSim& sim) {
         Color4 col{80, 220, 120, 255};
         Vec3 he{1.0f, 2.0f, 1.0f};
         AssetSlot slot = AssetSlot::Shrine;
+        AssetSlot fallbackSlot = AssetSlot::Shrine;
         switch (s[i].kind) {
             case StructureKind::ChargeShrine:       col = s[i].completed ? Color4{76, 86, 86, 255} : Color4{172, 182, 184, 255}; break;
-            case StructureKind::GoldenChargeShrine: col = s[i].completed ? Color4{96, 86, 52, 255} : COL_SHRINE_GOLD; break;
-            case StructureKind::ChallengeShrine:    col = {255, 130, 45, 255}; break;
-            case StructureKind::ShrineOfSucc:       col = {95, 205, 255, 255}; break;
-            case StructureKind::BossCurseShrine:    col = {215, 42, 60, 255}; break;
-            case StructureKind::MoaiShrine:         col = {166, 170, 176, 255}; he = {1.35f, 2.7f, 1.25f}; break;
-            case StructureKind::GreedShrine:        col = s[i].completed ? Color4{84, 72, 34, 255} : COL_ACCENT_GOLD; break;
-            case StructureKind::Pot:                col = {185, 125, 75, 255}; he = {0.48f, 0.56f, 0.48f}; slot = AssetSlot::Pot; break;
-            case StructureKind::SilverPot:          col = {210, 220, 235, 255}; he = {0.58f, 0.68f, 0.58f}; slot = AssetSlot::Pot; break;
-            case StructureKind::Chest:              col = s[i].completed ? Color4{96, 72, 42, 255} : Color4{212, 136, 48, 255}; he = {0.86f, 0.58f, 0.64f}; slot = AssetSlot::Chest; break;
-            case StructureKind::BossPortal:         col = COL_PORTAL; he = {2.2f, 3.6f, 0.55f}; slot = AssetSlot::Portal; break;
+            case StructureKind::GoldenChargeShrine: col = s[i].completed ? Color4{96, 86, 52, 255} : COL_SHRINE_GOLD; slot = AssetSlot::ShrineGold; break;
+            case StructureKind::ChallengeShrine:    col = {255, 130, 45, 255}; slot = AssetSlot::ShrineChallenge; break;
+            case StructureKind::ShrineOfSucc:       col = {95, 205, 255, 255}; slot = AssetSlot::ShrineSucc; break;
+            case StructureKind::BossCurseShrine:    col = {215, 42, 60, 255}; slot = AssetSlot::ShrineCurse; break;
+            case StructureKind::MoaiShrine:         col = {166, 170, 176, 255}; he = {1.35f, 2.7f, 1.25f}; slot = AssetSlot::ShrineMoai; break;
+            case StructureKind::GreedShrine:        col = s[i].completed ? Color4{84, 72, 34, 255} : COL_ACCENT_GOLD; slot = AssetSlot::ShrineGreed; break;
+            case StructureKind::Pot:                col = {185, 125, 75, 255}; he = {0.48f, 0.56f, 0.48f}; slot = AssetSlot::Pot; fallbackSlot = AssetSlot::Pot; break;
+            case StructureKind::SilverPot:          col = {210, 220, 235, 255}; he = {0.58f, 0.68f, 0.58f}; slot = AssetSlot::PotSilver; fallbackSlot = AssetSlot::Pot; break;
+            case StructureKind::Chest:              col = s[i].completed ? Color4{96, 72, 42, 255} : Color4{212, 136, 48, 255}; he = {0.86f, 0.58f, 0.64f}; slot = s[i].isFree ? AssetSlot::ChestFree : AssetSlot::Chest; fallbackSlot = AssetSlot::Chest; break;
+            case StructureKind::BossPortal:         col = COL_PORTAL; he = {2.2f, 3.6f, 0.55f}; slot = AssetSlot::Portal; fallbackSlot = AssetSlot::Portal; break;
         }
         int idx = static_cast<int>(slot);
+        if (!meshes_[idx].loaded) idx = static_cast<int>(fallbackSlot);
         float sYaw = (s[i].kind == StructureKind::BossPortal || s[i].kind == StructureKind::GoldenChargeShrine)
                    ? std::fmod(animT * 28.0f + i * 37.0f, 360.0f) : 0.0f;
         float sBob = (s[i].kind == StructureKind::GoldenChargeShrine) ? std::sin(animT * 3.0f) * 0.22f : 0.0f;
@@ -934,6 +940,39 @@ void RendererGL::drawEntities(const GameSim& sim) {
             float bob = std::fabs(std::sin(qTime * 9.0f + static_cast<float>(idx) * 1.37f)) * (r * 0.14f);
             float eRoll = std::sin(qTime * 9.0f + static_cast<float>(idx) * 1.37f) * 7.5f;
             float eYaw = std::atan2(pPos.x - e.pos.x, pPos.z - e.pos.z) * 57.29578f;
+            if (e.kind == EnemyKind::StageBoss) {
+                AssetSlot bSlot = (e.bossType == BossArchetype::Anubis) ? AssetSlot::BossAnubis
+                                : (e.bossType == BossArchetype::BarkVader) ? AssetSlot::BossBarkVader
+                                : AssetSlot::BossChadbark;
+                int bIdx = static_cast<int>(bSlot);
+                if (meshes_[bIdx].loaded) {
+                    // Cleanly unbind outer batch state, draw archetype mesh, then restore outer state
+                    if (vbo != 0) glBindBuffer(GL_ARRAY_BUFFER, 0);
+                    if (tex != 0) { glDisableClientState(GL_TEXTURE_COORD_ARRAY); glDisable(GL_TEXTURE_2D); }
+                    glDisableClientState(GL_NORMAL_ARRAY);
+                    glDisableClientState(GL_VERTEX_ARRAY);
+                    drawMeshOrBox(meshes_[bIdx], meshVbos_[bIdx], texIds_[bIdx],
+                                  e.pos + Vec3{0.0f, r * pop + bob, 0.0f},
+                                  {r * 0.8f * pop, r * pop, r * 0.8f * pop},
+                                  col, eYaw, eRoll);
+                    if (tex != 0) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tex); }
+                    glEnableClientState(GL_VERTEX_ARRAY);
+                    glEnableClientState(GL_NORMAL_ARRAY);
+                    if (tex != 0) glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+                    if (vbo != 0) {
+                        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+                        glVertexPointer(3, GL_FLOAT, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, x)));
+                        glNormalPointer(GL_FLOAT, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, nx)));
+                        if (tex != 0) glTexCoordPointer(2, GL_FLOAT, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, u)));
+                    } else {
+                        const MeshVertex* base = mesh.vertices.data();
+                        glVertexPointer(3, GL_FLOAT, sizeof(MeshVertex), &base->x);
+                        glNormalPointer(GL_FLOAT, sizeof(MeshVertex), &base->nx);
+                        if (tex != 0) glTexCoordPointer(2, GL_FLOAT, sizeof(MeshVertex), &base->u);
+                    }
+                    continue;
+                }
+            }
             drawMeshBound(mesh, vbo, tex, e.pos + Vec3{0.0f, r * pop + bob, 0.0f}, {r * 0.8f * pop, r * pop, r * 0.8f * pop}, col, eYaw, eRoll);
         }
 

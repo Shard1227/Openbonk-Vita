@@ -87,6 +87,7 @@ struct PlayerState {
     int silver = 0;
     int kills = 0;
     int chestsOpened = 0;
+    int paidChestsOpened = 0;
     int chestCost = 30;
     // Active item runtime state (all 85 Megabonk v1.0.69 items)
     int demonicBloodStacks = 0;

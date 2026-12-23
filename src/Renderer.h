@@ -21,6 +21,20 @@ enum class AssetSlot : uint8_t {
     Tree,
     Rock,
     Log,
+    ShrineGold,
+    ShrineChallenge,
+    ShrineSucc,
+    ShrineCurse,
+    ShrineMoai,
+    ShrineGreed,
+    PotSilver,
+    ChestFree,
+    BossChadbark,
+    BossAnubis,
+    BossBarkVader,
+    XpOrb,
+    GoldOrb,
+    PowerUp,
     COUNT
 };
 
