@@ -412,7 +412,7 @@ static bool refillBgmChunk() {
     }
 
     // Fallback streaming conversion for manually placed mono/8/24/32-bit/float/other-rate WAVs
-    size_t maxInFrames = kStreamChunkBytes / t.frameBytes;
+    size_t maxInFrames = std::min(kStreamChunkFrames, kStreamChunkBytes / t.frameBytes);
     if (maxInFrames == 0) return false;
     size_t gotBytes = 0;
     int retries = 0;
@@ -442,14 +442,15 @@ static bool refillBgmChunk() {
     uint16_t bps = t.bits / 8u;
 
     if (t.sampleRate == kTargetRate) {
-        for (size_t i = 0; i < inFrames; ++i) {
+        size_t copyFrames = std::min(inFrames, kStreamChunkFrames);
+        for (size_t i = 0; i < copyFrames; ++i) {
             const uint8_t* fr = gStreamRaw + i * t.frameBytes;
             int16_t l = readSampleAsS16(fr, t.fmtTag, t.bits);
             int16_t r = (t.channels >= 2) ? readSampleAsS16(fr + bps, t.fmtTag, t.bits) : l;
             gStreamPcm[i * 2u]      = l;
             gStreamPcm[i * 2u + 1u] = r;
         }
-        gStreamFramesAvail = inFrames;
+        gStreamFramesAvail = copyFrames;
     } else {
         double step = static_cast<double>(t.sampleRate) / static_cast<double>(kTargetRate);
         size_t outIdx = 0;
@@ -497,6 +498,7 @@ bool AudioSystem::init() {
     for (int i = 0; i < 10; ++i) {
         std::snprintf(path, sizeof(path), "%s/%s", kAudioRoot, kNames[i]);
         loadWavUniversal(path, gSfx[i], kMaxSfxBytes, logFile);
+        if (logFile) std::fflush(logFile);
     }
     // Parse & validate music headers only (zero heap RAM; streamed full-length from disk)
     std::snprintf(path, sizeof(path), "%s/music_stage.wav", kAudioRoot);
@@ -537,6 +539,7 @@ void AudioSystem::loadWeaponSfx(int weaponCount, const char* const* weaponNames)
         slugifyAudio(weaponNames[i], slug, sizeof(slug));
         std::snprintf(path, sizeof(path), "%s/sfx_w_%s.wav", kAudioRoot, slug);
         loadWavUniversal(path, gWeaponSfx[i], kMaxWeaponSfxBytes, logFile);
+        if (logFile) std::fflush(logFile);
     }
     if (logFile) std::fclose(logFile);
 }

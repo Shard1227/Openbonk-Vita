@@ -313,6 +313,7 @@ void RendererGL::loadOptionalAssets() {
             std::fprintf(alog, "[SLOT] %-10s mesh=%s (%zu verts) tex=%s\n",
                          kSlotNames[i], ok ? "OK" : "MISSING",
                          meshes_[i].vertices.size(), texIds_[i] != 0 ? "OK" : "NONE");
+            std::fflush(alog);
         }
     }
     for (int c = 0; c < static_cast<int>(CharId::COUNT); ++c) {
@@ -329,6 +330,7 @@ void RendererGL::loadOptionalAssets() {
                          charMeshes_[c].vertices.size(),
                          charTexIds_[c] != 0 ? "OK" : "NONE",
                          charPortraitTexIds_[c] != 0 ? "OK" : "NONE");
+            std::fflush(alog);
         }
     }
 

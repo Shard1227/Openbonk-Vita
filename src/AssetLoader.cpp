@@ -18,7 +18,7 @@ bool AssetLoader::loadOBM(const char* path, MeshData& out) {
         std::fclose(f);
         return false;
     }
-    if (std::fread(&count, sizeof(count), 1, f) != 1 || count == 0 || count > 200000 || (count % 3) != 0) {
+    if (std::fread(&count, sizeof(count), 1, f) != 1 || count == 0 || count > 48000 || (count % 3) != 0) {
         std::fclose(f);
         return false;
     }
@@ -115,7 +115,7 @@ bool AssetLoader::loadOBT(const char* path, TextureData& out) {
         std::fclose(f);
         return false;
     }
-    if (w == 0 || h == 0 || w > 1024 || h > 1024) {
+    if (w == 0 || h == 0 || w > 512 || h > 512) {
         std::fclose(f);
         return false;
     }
