@@ -30,6 +30,9 @@ KNOWN_SLOTS = [
     "player_bandit", "player_ninja", "player_vlad", "player_sir_chadwell", "player_dicehead", "player_roberto",
     "goblin", "skeleton", "baneling", "elite", "miniboss", "boss",
     "shrine", "chest", "pot", "portal", "tree", "rock", "log",
+    "shrine_gold", "shrine_challenge", "shrine_succ", "shrine_curse", "shrine_moai", "shrine_greed",
+    "pot_silver", "chest_free", "boss_chadbark", "boss_anubis", "boss_barkvader",
+    "xp_orb", "gold_orb", "powerup", "logo",
 ]
 
 AUTO_MAP_KEYWORDS = [

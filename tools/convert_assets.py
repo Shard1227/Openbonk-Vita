@@ -114,7 +114,9 @@ def convert_obj_to_obm(src: Path, dst: Path, max_tris: int = 6000) -> int:
                         v2 = (v2[0], fn, v2[2])
                     tris.append((v0, v1, v2))
 
-    if max_tris > 0 and len(tris) > max_tris:
+    if len(tris) > 16000:
+        print(f"  [ERROR] {src.name} has {len(tris)} tris (exceeds Vita AssetLoader::loadOBM 16000-tri / 48000-vert hard limit; will fail to load!)")
+    elif max_tris > 0 and len(tris) > max_tris:
         print(f"  [WARN] {src.name} has {len(tris)} tris (above soft budget {max_tris}); keeping all intact to avoid holes.")
 
     # Normalize Unity pivot & scale so model sits grounded at Y=0 and matches RendererGL bounds

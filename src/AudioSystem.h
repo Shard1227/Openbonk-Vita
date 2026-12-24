@@ -18,10 +18,11 @@ enum class AudioEvent : uint32_t {
 };
 
 enum class MusicContext : uint8_t {
-    Stage = 0,
-    Boss  = 1,
-    Chest = 2,
-    Menu  = 3
+    Stage   = 0,
+    Boss    = 1,
+    Chest   = 2,
+    Menu    = 3,
+    Victory = 4
 };
 
 inline AudioEvent operator|(AudioEvent a, AudioEvent b) {

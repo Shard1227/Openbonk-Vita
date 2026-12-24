@@ -240,17 +240,19 @@ void RendererGL::createMeshVbo(const MeshData& mesh, unsigned int& outVbo) {
     outVbo = vbo;
 }
 
-unsigned int RendererGL::loadOptionalTexture(const char* relativePath) {
+unsigned int RendererGL::loadOptionalTexture(const char* relativePath, uint16_t* outW, uint16_t* outH) {
     char path[200];
     std::snprintf(path, sizeof(path), "%s/%s", kAssetsRoot, relativePath);
     TextureData tex;
     if (!AssetLoader::loadOBT(path, tex)) return 0;
+    if (outW) *outW = tex.width;
+    if (outH) *outH = tex.height;
 
     GLuint id = 0;
     glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex.width, tex.height, 0,
@@ -269,6 +271,10 @@ bool RendererGL::tryLoadPair(const char* baseName, MeshData& outMesh, unsigned i
 
     if (!outMesh.loaded) return false;
     createMeshVbo(outMesh, outVbo);
+    if (outVbo != 0) {
+        // Free duplicate CPU vertex buffer once uploaded to GPU VBO (saves tens of MB on Vita)
+        std::vector<MeshVertex>().swap(outMesh.vertices);
+    }
 
     std::snprintf(path, sizeof(path), "%s/textures/%s.obt", kAssetsRoot, baseName);
     TextureData tex;
@@ -276,8 +282,8 @@ bool RendererGL::tryLoadPair(const char* baseName, MeshData& outMesh, unsigned i
         GLuint id = 0;
         glGenTextures(1, &id);
         glBindTexture(GL_TEXTURE_2D, id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         const bool isPot = (tex.width > 0) && (tex.height > 0) &&
                            ((tex.width & (tex.width - 1)) == 0) &&
                            ((tex.height & (tex.height - 1)) == 0);
@@ -312,7 +318,7 @@ void RendererGL::loadOptionalAssets() {
         if (alog) {
             std::fprintf(alog, "[SLOT] %-10s mesh=%s (%lu verts) tex=%s\n",
                          kSlotNames[i], ok ? "OK" : "MISSING",
-                         static_cast<unsigned long>(meshes_[i].vertices.size()),
+                         static_cast<unsigned long>(meshes_[i].vertexCount),
                          texIds_[i] != 0 ? "OK" : "NONE");
             std::fflush(alog);
         }
@@ -328,7 +334,7 @@ void RendererGL::loadOptionalAssets() {
         if (alog) {
             std::fprintf(alog, "[CHAR] %-20s mesh=%s (%lu verts) tex=%s portrait=%s\n",
                          kCharAssetNames[c], ok ? "OK" : "MISSING",
-                         static_cast<unsigned long>(charMeshes_[c].vertices.size()),
+                         static_cast<unsigned long>(charMeshes_[c].vertexCount),
                          charTexIds_[c] != 0 ? "OK" : "NONE",
                          charPortraitTexIds_[c] != 0 ? "OK" : "NONE");
             std::fflush(alog);
@@ -336,7 +342,7 @@ void RendererGL::loadOptionalAssets() {
     }
 
     // Optional BYOA UI logo & weapon/tome/item icons
-    logoTexId_ = loadOptionalTexture("textures/logo.obt");
+    logoTexId_ = loadOptionalTexture("textures/logo.obt", &logoW_, &logoH_);
     if (alog) {
         std::fprintf(alog, "[UI  ] %-20s tex=%s\n", "logo", logoTexId_ != 0 ? "OK" : "NONE");
     }
@@ -443,22 +449,44 @@ static Color4 sampleTerrainColor(const GameSim& sim, float x, float z, float h, 
 
     if (sim.stage() == StageId::Forest) {
         if (sim.isWaterOrMud(x, z)) return {48, 102, 126, 255};
-        // Steep slopes render as crisp grey cliff rock matching Green Forest cliffs
-        if (slope > 0.58f) {
-            uint8_t rock = static_cast<uint8_t>(std::clamp(shade * 0.78f, 65.0f, 172.0f));
-            return {rock, static_cast<uint8_t>(rock + 2), static_cast<uint8_t>(rock + 4), 255};
+        float edgeDist = std::max(std::fabs(x), std::fabs(z));
+        // Outer arena perimeter cliffs render as towering grey mountain rock (00:40 & 05:16)
+        if (edgeDist > ARENA_HALF_SIZE - 24.0f && slope > 0.42f) {
+            float rockShade = std::clamp(shade * 0.76f + h * 1.4f, 64.0f, 168.0f);
+            uint8_t rk = static_cast<uint8_t>(rockShade);
+            return {rk, static_cast<uint8_t>(rk + 3), static_cast<uint8_t>(rk + 6), 255};
         }
-        // Winding warm dirt paths through lush mossy grass (matching 00:25 & 16:20 frames)
-        float pathWave = std::sin(x * 0.085f + z * 0.032f) + std::cos(z * 0.095f - x * 0.025f);
-        if (std::fabs(pathWave) < 0.22f) {
-            uint8_t r = static_cast<uint8_t>(std::clamp(shade * 0.62f, 68.0f, 152.0f));
-            uint8_t g = static_cast<uint8_t>(std::clamp(shade * 0.49f, 52.0f, 122.0f));
-            uint8_t b = static_cast<uint8_t>(std::clamp(shade * 0.29f, 30.0f, 76.0f));
+        // Steep interior terrace walls render as warm earthy brown dirt cliffs (00:40, 05:08, 05:16)
+        if (slope > 0.52f) {
+            float dirtAO = std::clamp(1.0f - (slope - 0.52f) * 0.32f, 0.72f, 1.0f);
+            uint8_t r = static_cast<uint8_t>(std::clamp(shade * 0.64f * dirtAO, 62.0f, 148.0f));
+            uint8_t g = static_cast<uint8_t>(std::clamp(shade * 0.46f * dirtAO, 44.0f, 112.0f));
+            uint8_t b = static_cast<uint8_t>(std::clamp(shade * 0.28f * dirtAO, 26.0f, 74.0f));
             return {r, g, b, 255};
         }
-        uint8_t r = static_cast<uint8_t>(std::clamp(shade * 0.34f, 36.0f, 96.0f));
-        uint8_t g = static_cast<uint8_t>(std::clamp(shade * 0.64f, 68.0f, 168.0f));
-        uint8_t b = static_cast<uint8_t>(std::clamp(shade * 0.28f, 30.0f, 78.0f));
+        // Winding warm dirt paths blended into mottled mossy grass (0 per-frame cost)
+        uint32_t macroH = hash2i(static_cast<int>(std::floor(x * 0.06f)), static_cast<int>(std::floor(z * 0.06f)), sim.terrainSeed() ^ 0x51A3u);
+        float macroShift = (static_cast<float>(macroH & 31u) / 31.0f - 0.5f) * 28.0f;
+        float grassShade = std::clamp(shade + macroShift, 82.0f, 232.0f);
+        float gr = grassShade * 0.34f;
+        float gg = grassShade * 0.65f;
+        float gb = grassShade * 0.27f;
+
+        float pathWave = std::sin(x * 0.085f + z * 0.032f) + std::cos(z * 0.095f - x * 0.025f);
+        float pathEdge = std::fabs(pathWave);
+        if (pathEdge < 0.30f) {
+            float blend = std::clamp((0.30f - pathEdge) / 0.14f, 0.0f, 1.0f);
+            float dr = shade * 0.62f;
+            float dg = shade * 0.49f;
+            float db = shade * 0.29f;
+            uint8_t r = static_cast<uint8_t>(std::clamp(gr + (dr - gr) * blend, 36.0f, 152.0f));
+            uint8_t g = static_cast<uint8_t>(std::clamp(gg + (dg - gg) * blend, 52.0f, 168.0f));
+            uint8_t b = static_cast<uint8_t>(std::clamp(gb + (db - gb) * blend, 28.0f, 78.0f));
+            return {r, g, b, 255};
+        }
+        uint8_t r = static_cast<uint8_t>(std::clamp(gr, 34.0f, 102.0f));
+        uint8_t g = static_cast<uint8_t>(std::clamp(gg, 66.0f, 174.0f));
+        uint8_t b = static_cast<uint8_t>(std::clamp(gb, 28.0f, 82.0f));
         return {r, g, b, 255};
     } else if (sim.stage() == StageId::Desert) {
         if (slope > 0.55f) {
@@ -521,7 +549,7 @@ void RendererGL::rebuildTerrainCache(const GameSim& sim, float cx, float cz, flo
 }
 
 void RendererGL::drawTerrain(const GameSim& sim) {
-    float step = sim.lowPerfMode() ? 7.0f : 5.0f;
+    float step = sim.lowPerfMode() ? 6.0f : 4.0f;
     float cx = std::floor(sim.player().pos.x / step) * step;
     float cz = std::floor(sim.player().pos.z / step) * step;
     float range = sim.lowPerfMode() ? 52.0f : 70.0f;
@@ -532,6 +560,7 @@ void RendererGL::drawTerrain(const GameSim& sim) {
         rebuildTerrainCache(sim, cx, cz, step, range);
     }
 
+    if (terrainVerts_.empty()) return;
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
@@ -542,21 +571,27 @@ void RendererGL::drawTerrain(const GameSim& sim) {
     glDisableClientState(GL_VERTEX_ARRAY);
 }
 
-void RendererGL::drawMeshBound(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg, float rollDeg) {
+void RendererGL::drawMeshBound(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg, float rollDeg, float pitchDeg, float squashX, float squashY, float squashZ) {
     (void)vbo;
     (void)texId;
+    uint32_t vCount = (mesh.vertexCount > 0) ? mesh.vertexCount : static_cast<uint32_t>(mesh.vertices.size());
+    if (vCount == 0) return;
+    // Uniform base scale preserves true exported mesh aspect ratio; squash* adds lively animation
+    float baseS = halfExtents.y;
     glPushMatrix();
     glTranslatef(center.x, center.y - halfExtents.y, center.z);
     if (yawDeg != 0.0f) glRotatef(yawDeg, 0.0f, 1.0f, 0.0f);
+    if (pitchDeg != 0.0f) glRotatef(pitchDeg, 1.0f, 0.0f, 0.0f);
     if (rollDeg != 0.0f) glRotatef(rollDeg, 0.0f, 0.0f, 1.0f);
-    glScalef(halfExtents.x, halfExtents.y, halfExtents.z);
+    glScalef(baseS * squashX, baseS * squashY, baseS * squashZ);
     glColor4ub(col.r, col.g, col.b, col.a);
-    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(mesh.vertices.size()));
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vCount));
     glPopMatrix();
 }
 
-void RendererGL::drawMeshOrBox(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg, float rollDeg) {
-    if (!mesh.loaded || mesh.vertices.empty()) {
+void RendererGL::drawMeshOrBox(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg, float rollDeg, float pitchDeg, float squashX, float squashY, float squashZ) {
+    bool hasData = mesh.loaded && (mesh.vertexCount > 0 || !mesh.vertices.empty());
+    if (!hasData || (vbo == 0 && mesh.vertices.empty())) {
         pushBox(boxBatch_, center, halfExtents, col);
         return;
     }
@@ -582,7 +617,7 @@ void RendererGL::drawMeshOrBox(const MeshData& mesh, unsigned int vbo, unsigned 
         if (texId != 0) glTexCoordPointer(2, GL_FLOAT, sizeof(MeshVertex), &base->u);
     }
 
-    drawMeshBound(mesh, vbo, texId, center, halfExtents, col, yawDeg, rollDeg);
+    drawMeshBound(mesh, vbo, texId, center, halfExtents, col, yawDeg, rollDeg, pitchDeg, squashX, squashY, squashZ);
 
     if (vbo != 0) glBindBuffer(GL_ARRAY_BUFFER, 0);
     if (texId != 0) glDisableClientState(GL_TEXTURE_COORD_ARRAY);
@@ -636,7 +671,7 @@ void RendererGL::pushShadow(const Vec3& pos, float r, uint8_t alpha) {
 
 void RendererGL::pushTranslucentDome(const Vec3& center, float radius, Color4 col) {
     // Low-poly hemisphere dome matching Megabonk's orange/gold shrine charging sphere (18:20)
-    static constexpr int kSegs = 12;
+    static constexpr int kSegs = 8;
     static constexpr int kRings = 3;
     for (int r = 0; r < kRings; ++r) {
         float phi0 = (static_cast<float>(r) / kRings) * (kPi * 0.5f);
@@ -698,36 +733,54 @@ void RendererGL::drawEnvironmentProps(const GameSim& sim) {
 
             uint32_t kind = (h >> 12) % 10u;
             if (sim.stage() == StageId::Forest) {
-                if (kind < 6u) {
-                    // Blocky low-poly forest tree matching Green Forest screenshots
+                if (kind < 5u) {
+                    // Tiered low-poly pine tree fallback (4 boxes, 0 extra draw calls)
                     int treeIdx = static_cast<int>(AssetSlot::Tree);
                     if (meshes_[treeIdx].loaded) {
-                        drawMeshOrBox(meshes_[treeIdx], meshVbos_[treeIdx], texIds_[treeIdx], pos + Vec3{0, 2.8f, 0}, {2.0f, 2.8f, 2.0f}, {255, 255, 255, 255}, static_cast<float>(h % 360u));
+                        drawMeshOrBox(meshes_[treeIdx], meshVbos_[treeIdx], texIds_[treeIdx], pos + Vec3{0, 2.8f, 0}, {2.0f, 2.8f, 2.0f}, (texIds_[treeIdx] != 0) ? Color4{255, 255, 255, 255} : Color4{72, 128, 56, 255}, static_cast<float>(h % 360u));
                     } else {
-                        pushBox(boxBatch_, pos + Vec3{0.0f, 2.1f, 0.0f}, {0.42f, 2.1f, 0.42f}, {112, 74, 42, 255});
-                        pushBox(boxBatch_, pos + Vec3{0.0f, 4.6f, 0.0f}, {1.65f, 1.25f, 1.65f}, {62, 108, 48, 255});
-                        pushBox(boxBatch_, pos + Vec3{0.7f, 5.3f, 0.5f}, {1.05f, 0.85f, 1.05f}, {84, 134, 62, 255});
-                        pushBox(boxBatch_, pos + Vec3{-0.8f, 4.2f, -0.4f}, {0.95f, 0.8f, 0.95f}, {48, 90, 42, 255});
+                        pushBox(boxBatch_, pos + Vec3{0.0f, 1.85f, 0.0f}, {0.38f, 1.85f, 0.38f}, {104, 68, 38, 255});
+                        pushBox(boxBatch_, pos + Vec3{0.0f, 3.35f, 0.0f}, {1.75f, 0.92f, 1.75f}, {44, 88, 40, 255});
+                        pushBox(boxBatch_, pos + Vec3{0.0f, 4.75f, 0.0f}, {1.28f, 0.85f, 1.28f}, {58, 110, 48, 255});
+                        pushBox(boxBatch_, pos + Vec3{0.0f, 5.95f, 0.0f}, {0.72f, 0.72f, 0.72f}, {78, 134, 60, 255});
                         pushShadow(pos, 1.9f, 75);
                     }
-                } else if (kind < 8u) {
+                } else if (kind < 7u) {
                     // Faceted grey boulder
                     int rockIdx = static_cast<int>(AssetSlot::Rock);
                     if (meshes_[rockIdx].loaded) {
-                        drawMeshOrBox(meshes_[rockIdx], meshVbos_[rockIdx], texIds_[rockIdx], pos + Vec3{0, 0.9f, 0}, {1.5f, 0.9f, 1.4f}, {148, 154, 158, 255}, static_cast<float>(h % 360u));
+                        drawMeshOrBox(meshes_[rockIdx], meshVbos_[rockIdx], texIds_[rockIdx], pos + Vec3{0, 0.9f, 0}, {1.5f, 0.9f, 1.4f}, (texIds_[rockIdx] != 0) ? Color4{255, 255, 255, 255} : Color4{148, 154, 158, 255}, static_cast<float>(h % 360u));
                     } else {
                         pushBox(boxBatch_, pos + Vec3{0.0f, 0.75f, 0.0f}, {1.35f, 0.75f, 1.15f}, {132, 138, 142, 255});
                         pushBox(boxBatch_, pos + Vec3{0.35f, 1.35f, -0.1f}, {0.85f, 0.55f, 0.80f}, {154, 160, 164, 255});
                         pushShadow(pos, 1.45f, 80);
                     }
+                } else if (kind == 7u) {
+                    // Mossy stone ruin pillar / broken wall (2-3 boxes, 0 extra draw calls)
+                    pushBox(boxBatch_, pos + Vec3{0.0f, 0.35f, 0.0f}, {1.15f, 0.35f, 0.55f}, {116, 122, 124, 255});
+                    pushBox(boxBatch_, pos + Vec3{-0.42f, 1.55f, 0.0f}, {0.42f, 1.15f, 0.42f}, {134, 140, 142, 255});
+                    pushBox(boxBatch_, pos + Vec3{0.48f, 1.05f, 0.0f}, {0.40f, 0.65f, 0.40f}, {92, 128, 76, 255});
+                    pushShadow(pos, 1.25f, 72);
                 } else {
-                    // Fallen brown wooden log (matching 00:12 & 02:42!)
+                    // Fallen brown wooden log
                     int logIdx = static_cast<int>(AssetSlot::Log);
                     if (meshes_[logIdx].loaded) {
-                        drawMeshOrBox(meshes_[logIdx], meshVbos_[logIdx], texIds_[logIdx], pos + Vec3{0, 0.35f, 0}, {1.4f, 0.35f, 0.45f}, {118, 78, 42, 255}, static_cast<float>(h % 360u));
+                        drawMeshOrBox(meshes_[logIdx], meshVbos_[logIdx], texIds_[logIdx], pos + Vec3{0, 0.95f, 0}, {1.4f, 0.95f, 0.95f}, (texIds_[logIdx] != 0) ? Color4{255, 255, 255, 255} : Color4{118, 78, 42, 255}, static_cast<float>(h % 360u));
                     } else {
                         pushBox(boxBatch_, pos + Vec3{0.0f, 0.34f, 0.0f}, {1.45f, 0.32f, 0.36f}, {118, 78, 42, 255});
                         pushShadow(pos, 1.1f, 65);
+                    }
+                }
+                // Two subtle culled grass tufts per Forest cell within 38m (batched, 0 extra draw calls)
+                if ((pos - pPos).lengthSqXZ() < 38.0f * 38.0f) {
+                    for (int gi = 0; gi < 2; ++gi) {
+                        uint32_t gh = hash2i(cx * 3 + gi, cz * 5 - gi, sim.terrainSeed() ^ 0x33F1u);
+                        float gx = pos.x + static_cast<float>(static_cast<int>(gh & 7u) - 3) * 0.95f;
+                        float gz = pos.z + static_cast<float>(static_cast<int>((gh >> 3) & 7u) - 3) * 0.95f;
+                        if (std::fabs(gx) < ARENA_HALF_SIZE - 4.0f && std::fabs(gz) < ARENA_HALF_SIZE - 4.0f && !sim.isWaterOrMud(gx, gz)) {
+                            float gy = sim.sampleHeight(gx, gz);
+                            pushBox(boxBatch_, {gx, gy + 0.24f, gz}, {0.14f, 0.24f, 0.14f}, (gi == 0) ? Color4{76, 146, 56, 255} : Color4{92, 162, 66, 255});
+                        }
                     }
                 }
             } else if (sim.stage() == StageId::Desert) {
@@ -754,7 +807,7 @@ void RendererGL::drawEnvironmentProps(const GameSim& sim) {
 void RendererGL::drawStructures(const GameSim& sim) {
     const Vec3& pPos = sim.player().pos;
     const Structure* s = sim.structures();
-    float animT = sim.stageTimer();
+    float animT = previewTime_;
 
     const float cullSq = sim.lowPerfMode() ? kCullDistSqLow : kCullDistSq;
     for (int i = 0; i < MAX_STRUCTURES; ++i) {
@@ -783,22 +836,40 @@ void RendererGL::drawStructures(const GameSim& sim) {
         if (!meshes_[idx].loaded) idx = static_cast<int>(fallbackSlot);
         float sYaw = (s[i].kind == StructureKind::BossPortal || s[i].kind == StructureKind::GoldenChargeShrine)
                    ? std::fmod(animT * 28.0f + i * 37.0f, 360.0f) : 0.0f;
-        float sBob = (s[i].kind == StructureKind::GoldenChargeShrine) ? std::sin(animT * 3.0f) * 0.22f : 0.0f;
+        float sBob = 0.0f;
+        float sPulse = 1.0f;
+        if (s[i].kind == StructureKind::GoldenChargeShrine) {
+            sBob = std::sin(animT * 3.2f) * 0.22f;
+            sPulse = 1.0f + std::sin(animT * 4.0f) * 0.04f;
+        } else if (!s[i].completed && s[i].kind == StructureKind::ChargeShrine && s[i].charge > 0.0f) {
+            float spd = 3.5f + s[i].charge * 6.5f;
+            sBob = std::sin(animT * spd) * 0.10f;
+            sPulse = 1.0f + std::sin(animT * spd) * 0.045f;
+        } else if (!s[i].completed && s[i].kind == StructureKind::Chest) {
+            sBob = std::fabs(std::sin(animT * 3.0f + static_cast<float>(i) * 1.1f)) * 0.12f;
+        }
 
         if (meshes_[idx].loaded) {
-            Color4 sDrawCol = (texIds_[idx] != 0 && !s[i].completed) ? Color4{255, 255, 255, 255} : col;
-            drawMeshOrBox(meshes_[idx], meshVbos_[idx], texIds_[idx], s[i].pos + Vec3{0.0f, he.y + sBob, 0.0f}, he, sDrawCol, sYaw, 0.0f);
+            bool isFallback = (idx != static_cast<int>(slot));
+            Color4 sDrawCol = (texIds_[idx] != 0 && !s[i].completed && !isFallback) ? Color4{255, 255, 255, 255} : col;
+            drawMeshOrBox(meshes_[idx], meshVbos_[idx], texIds_[idx], s[i].pos + Vec3{0.0f, he.y + sBob, 0.0f}, he, sDrawCol, sYaw, 0.0f, 0.0f, sPulse, sPulse, sPulse);
         } else {
             // Stylized multi-part procedural fallback matching Megabonk shrines, chests & portals
             if (s[i].kind == StructureKind::Chest) {
                 pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 0.42f, 0.0f}, {0.82f, 0.42f, 0.56f}, col);
-                pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 0.88f, 0.0f}, {0.86f, 0.16f, 0.60f}, tintColor(col, 1.18f));
-                pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 0.65f, 0.58f}, {0.16f, 0.16f, 0.06f}, COL_ACCENT_GOLD);
+                if (s[i].completed) {
+                    pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 1.24f, -0.45f}, {0.86f, 0.56f, 0.16f}, tintColor(col, 1.18f));
+                } else {
+                    pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 0.88f, 0.0f}, {0.86f, 0.16f, 0.60f}, tintColor(col, 1.18f));
+                    pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 0.65f, 0.58f}, {0.16f, 0.16f, 0.06f}, COL_ACCENT_GOLD);
+                }
             } else if (s[i].kind == StructureKind::BossPortal) {
                 pushBox(boxBatch_, s[i].pos + Vec3{-1.6f, 2.2f, 0.0f}, {0.45f, 2.2f, 0.45f}, {122, 128, 132, 255});
                 pushBox(boxBatch_, s[i].pos + Vec3{ 1.6f, 2.2f, 0.0f}, {0.45f, 2.2f, 0.45f}, {122, 128, 132, 255});
                 pushBox(boxBatch_, s[i].pos + Vec3{ 0.0f, 4.3f, 0.0f}, {2.1f, 0.42f, 0.55f}, {136, 142, 146, 255});
-                pushBox(boxBatch_, s[i].pos + Vec3{ 0.0f, 2.2f, 0.0f}, {1.15f, 1.8f, 0.18f}, COL_PORTAL);
+                float pPulse = 0.85f + 0.15f * std::sin(animT * 5.2f);
+                pushBox(boxBatch_, s[i].pos + Vec3{ 0.0f, 2.2f, 0.0f}, {1.15f, 1.8f, 0.18f}, tintColor(COL_PORTAL, 0.88f + 0.18f * pPulse));
+                pushBox(boxBatch_, s[i].pos + Vec3{ 0.0f, 2.2f, 0.0f}, {0.62f * pPulse, 1.05f * pPulse, 0.24f}, {255, 165, 120, 255});
             } else if (s[i].kind == StructureKind::ChargeShrine || s[i].kind == StructureKind::GoldenChargeShrine) {
                 pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 0.25f, 0.0f}, {1.15f, 0.25f, 1.15f}, {112, 118, 122, 255});
                 pushBox(boxBatch_, s[i].pos + Vec3{0.0f, 1.75f + sBob, 0.0f}, {0.75f, 1.35f, 0.62f}, col);
@@ -810,18 +881,54 @@ void RendererGL::drawStructures(const GameSim& sim) {
             }
         }
 
-        // Translucent charging dome sphere around active Charge Shrine (matching 18:20 video frame!)
+        // Subtle periodic idle glint on unbroken pots / silver pots
+        if (!s[i].completed && (s[i].kind == StructureKind::Pot || s[i].kind == StructureKind::SilverPot)) {
+            float gWave = std::sin(animT * 3.8f + static_cast<float>(i) * 2.3f);
+            if (gWave > 0.72f) {
+                float gSz = (gWave - 0.72f) * 0.42f;
+                Color4 gCol = (s[i].kind == StructureKind::SilverPot) ? Color4{235, 248, 255, 255} : Color4{255, 232, 148, 255};
+                pushBox(boxBatch_, s[i].pos + Vec3{0.0f, he.y * 1.65f + gSz * 1.4f, 0.0f}, {gSz, gSz, gSz}, gCol);
+            }
+        }
+
+        // Floating white "!" beacon marker above uncompleted Charge Shrines (matching Megabonk!)
         if (!s[i].completed && (s[i].kind == StructureKind::ChargeShrine || s[i].kind == StructureKind::GoldenChargeShrine)) {
+            float mBob = std::sin(animT * 4.2f + static_cast<float>(i) * 1.7f) * 0.22f;
+            float mY = s[i].pos.y + he.y * 2.0f + 1.05f + mBob;
+            pushBox(boxBatch_, {s[i].pos.x, mY + 0.36f, s[i].pos.z}, {0.13f, 0.36f, 0.13f}, {250, 252, 255, 255});
+            pushBox(boxBatch_, {s[i].pos.x, mY - 0.18f, s[i].pos.z}, {0.13f, 0.13f, 0.13f}, {250, 252, 255, 255});
             if (s[i].charge > 0.0f) {
+                static const Color4 kDomePalette[4] = {
+                    {235, 92, 185, 84},  // pink/magenta
+                    {92, 224, 96, 84},   // green
+                    {235, 76, 68, 84},   // red
+                    {90, 190, 255, 84},  // cyan
+                };
                 Color4 domeCol = (s[i].kind == StructureKind::GoldenChargeShrine)
-                               ? Color4{255, 200, 48, 86}
-                               : Color4{242, 152, 42, 80};
+                               ? Color4{255, 200, 48, 88}
+                               : kDomePalette[i & 3];
                 pushTranslucentDome(s[i].pos, s[i].radius, domeCol);
             }
         } else if (s[i].completed &&
-                   (s[i].kind == StructureKind::ChargeShrine || s[i].kind == StructureKind::GoldenChargeShrine) &&
-                   sim.player().items[static_cast<int>(ItemId::Beacon)] > 0) {
-            pushTranslucentDome(s[i].pos, s[i].radius, Color4{72, 230, 120, 56});
+                   (s[i].kind == StructureKind::ChargeShrine || s[i].kind == StructureKind::GoldenChargeShrine)) {
+            if (s[i].fxTimer > 0.0f) {
+                float tNorm = s[i].fxTimer / 0.75f;
+                float burstR = 1.4f + (1.0f - tNorm) * 4.2f;
+                Color4 sparkCol = (s[i].kind == StructureKind::GoldenChargeShrine)
+                                ? Color4{255, 224, 96, 255}
+                                : Color4{110, 255, 136, 255};
+                for (int bi = 0; bi < 6; ++bi) {
+                    float ang = animT * 8.0f + static_cast<float>(bi) * (kPi / 3.0f);
+                    float bx = s[i].pos.x + std::cos(ang) * burstR * 0.55f;
+                    float bz = s[i].pos.z + std::sin(ang) * burstR * 0.55f;
+                    float by = s[i].pos.y + 1.2f + (1.0f - tNorm) * 2.6f + std::sin(ang * 2.0f) * 0.35f;
+                    float half = 0.14f + 0.18f * tNorm;
+                    pushBox(boxBatch_, {bx, by, bz}, {half, half * 2.4f, half}, sparkCol);
+                }
+            }
+            if (sim.player().items[static_cast<int>(ItemId::Beacon)] > 0) {
+                pushTranslucentDome(s[i].pos, s[i].radius, Color4{72, 230, 120, 56});
+            }
         }
     }
 }
@@ -838,21 +945,79 @@ void RendererGL::drawEntities(const GameSim& sim) {
     drawStructures(sim);
 
     const Vec3& pPos = sim.player().pos;
-    int cIdx = static_cast<int>(sim.player().charId);
+    int cIdx = (sim.mode() == GameMode::CharSelect)
+             ? std::max(0, std::min(sim.selectedCharIndex(), static_cast<int>(CharId::COUNT) - 1))
+             : static_cast<int>(sim.player().charId);
     const CharacterDef& cdef = kCharacters[cIdx];
     const MeshData& pMesh = charMeshes_[cIdx].loaded ? charMeshes_[cIdx] : meshes_[static_cast<int>(AssetSlot::Player)];
     unsigned int pVbo = charMeshes_[cIdx].loaded ? charVbos_[cIdx] : meshVbos_[static_cast<int>(AssetSlot::Player)];
     unsigned int pTex = charMeshes_[cIdx].loaded ? charTexIds_[cIdx] : texIds_[static_cast<int>(AssetSlot::Player)];
     const PlayerState& pl = sim.player();
-    float pQTime = std::floor(sim.stageTimer() * 8.0f) * 0.125f;
-    float pSpeed = pl.vel.lengthXZ();
-    float pBob = (pl.grounded && !pl.sliding && pSpeed > 0.6f) ? std::fabs(std::sin(pQTime * 11.0f)) * 0.18f : 0.0f;
-    float pScaleY = pl.sliding ? 0.58f : (!pl.grounded && pl.vel.y > 1.5f ? 1.15f : 1.0f);
-    float pScaleXZ = pl.sliding ? 0.68f : (!pl.grounded && pl.vel.y > 1.5f ? 0.48f : 0.55f);
-    float pRoll = (pl.grounded && !pl.sliding && pSpeed > 0.6f) ? std::sin(pQTime * 11.0f) * 6.5f : 0.0f;
+    float pAnimT = (sim.mode() == GameMode::CharSelect) ? previewTime_ : sim.stageTimer();
+    float pSpeed = (sim.mode() == GameMode::CharSelect) ? 0.0f : pl.vel.lengthXZ();
+    float pYawDeg = (sim.mode() == GameMode::CharSelect)
+                  ? std::fmod(previewTime_ * 42.0f, 360.0f)
+                  : (pl.yaw * 57.29578f);
+    float pBob = 0.0f;
+    float pPitch = 0.0f;
+    float pRoll = 0.0f;
+    float pSquashX = 1.0f, pSquashY = 1.0f, pSquashZ = 1.0f;
+    if (sim.mode() == GameMode::CharSelect || (pl.grounded && !pl.sliding && pSpeed <= 0.6f)) {
+        // Lively idle breathing + slight bob so static .obm meshes never look frozen
+        float br = std::sin(pAnimT * 2.8f);
+        pSquashY = 1.0f + br * 0.035f;
+        pSquashX = 1.0f - br * 0.018f;
+        pSquashZ = 1.0f - br * 0.018f;
+        if (sim.mode() == GameMode::CharSelect) {
+            pBob = std::sin(pAnimT * 1.9f) * 0.08f;
+        }
+    } else if (pl.sliding) {
+        pSquashY = 0.68f;
+        pSquashX = 1.15f;
+        pSquashZ = 1.15f;
+        pPitch = -26.0f;
+    } else if (!pl.grounded) {
+        float stretch = std::max(0.84f, std::min(1.22f, 1.0f + pl.vel.y * 0.03f));
+        float invXZ = 1.0f / std::sqrt(stretch);
+        pSquashY = stretch;
+        pSquashX = invXZ;
+        pSquashZ = invXZ;
+        pPitch = std::max(-12.0f, std::min(16.0f, pSpeed * 0.8f));
+    } else {
+        // Running: snappy bob, stride roll sway, and forward lean into velocity
+        float cycle = pAnimT * (9.5f + std::min(5.0f, pSpeed * 0.35f));
+        pBob = std::fabs(std::sin(cycle)) * 0.20f;
+        pRoll = std::sin(cycle) * 7.5f;
+        pPitch = std::min(15.0f, pSpeed * 1.1f);
+        float strideSquash = 1.0f - std::fabs(std::cos(cycle)) * 0.06f;
+        pSquashY = strideSquash;
+        pSquashX = 1.0f / std::sqrt(strideSquash);
+        pSquashZ = pSquashX;
+    }
+    if (pl.hitShakeTimer > 0.0f) {
+        pPitch -= pl.hitShakeTimer * 50.0f;
+        pSquashX *= 1.10f;
+        pSquashZ *= 1.10f;
+    }
+    float pHalfY = pl.sliding ? 0.82f : 1.0f;
     Color4 pDrawCol = (pTex != 0) ? Color4{255, 255, 255, 255} : cdef.color;
-    drawMeshOrBox(pMesh, pVbo, pTex, pPos + Vec3{0.0f, pScaleY + pBob, 0.0f}, {pScaleXZ, pScaleY, pScaleXZ}, pDrawCol, pl.yaw * 57.29578f, pRoll);
+    drawMeshOrBox(pMesh, pVbo, pTex, pPos + Vec3{0.0f, pHalfY + pBob, 0.0f}, {0.55f, pHalfY, 0.55f}, pDrawCol, pYawDeg, pRoll, pPitch, pSquashX, pSquashY, pSquashZ);
     pushShadow({pPos.x, sim.sampleHeight(pPos.x, pPos.z), pPos.z}, 0.68f, 120);
+    if (sim.mode() == GameMode::Playing && (pSpeed > 2.5f || pl.sliding)) {
+        float dirX = pl.vel.x / std::max(0.01f, pSpeed);
+        float dirZ = pl.vel.z / std::max(0.01f, pSpeed);
+        float gY = sim.sampleHeight(pPos.x, pPos.z);
+        for (int dp = 0; dp < 3; ++dp) {
+            float tP = std::fmod(sim.stageTimer() * (pl.sliding ? 5.2f : 3.4f) + dp * 0.33f, 1.0f);
+            float distBack = 0.55f + tP * (pl.sliding ? 2.1f : 1.4f);
+            float side = std::sin(sim.stageTimer() * 11.0f + dp * 2.1f) * 0.32f;
+            float sz = (1.0f - tP) * (pl.sliding ? 0.24f : 0.17f);
+            if (sz > 0.04f) {
+                Vec3 puff{pPos.x - dirX * distBack - dirZ * side, gY + 0.14f + tP * 0.35f, pPos.z - dirZ * distBack + dirX * side};
+                pushBox(boxBatch_, puff, {sz, sz, sz}, {238, 240, 232, 255});
+            }
+        }
+    }
 
     const Enemy* en = sim.enemies();
     const float cullSq = sim.lowPerfMode() ? kCullDistSqLow : kCullDistSq;
@@ -874,7 +1039,14 @@ void RendererGL::drawEntities(const GameSim& sim) {
             case EnemyKind::Baneling:  col = {255, 145, 35, 255};  slot = AssetSlot::Baneling; break;
             case EnemyKind::Elite:     col = {190, 70, 245, 255};  slot = AssetSlot::Elite; break;
             case EnemyKind::MiniBoss:  col = {230, 55, 120, 255};  slot = AssetSlot::MiniBoss; break;
-            case EnemyKind::StageBoss: col = {235, 38, 38, 255};   slot = AssetSlot::StageBoss; break;
+            case EnemyKind::StageBoss: {
+                col = {235, 38, 38, 255};
+                AssetSlot bSlot = (en[i].bossType == BossArchetype::Anubis) ? AssetSlot::BossAnubis
+                                : (en[i].bossType == BossArchetype::BarkVader) ? AssetSlot::BossBarkVader
+                                : AssetSlot::BossChadbark;
+                slot = meshes_[static_cast<int>(bSlot)].loaded ? bSlot : AssetSlot::StageBoss;
+                break;
+            }
         }
         if (en[i].marked) col = {255, 240, 80, 255};
         if (en[i].flashTimer > 0.0f) col = {255, 255, 255, 255};
@@ -887,7 +1059,8 @@ void RendererGL::drawEntities(const GameSim& sim) {
         }
 
         int sIdx = static_cast<int>(slot);
-        bool useMesh = meshes_[sIdx].loaded && !meshes_[sIdx].vertices.empty() &&
+        bool hasMeshData = meshes_[sIdx].loaded && (meshVbos_[sIdx] != 0 || !meshes_[sIdx].vertices.empty());
+        bool useMesh = hasMeshData &&
                        (distSq <= lodSq || en[i].kind == EnemyKind::StageBoss || en[i].kind == EnemyKind::MiniBoss);
         if (useMesh) {
             enemySlotLists_[sIdx].push_back(i);
@@ -935,48 +1108,39 @@ void RendererGL::drawEntities(const GameSim& sim) {
                     case EnemyKind::StageBoss: col = {235, 38, 38, 255}; break;
                 }
             }
+            if (e.kind == EnemyKind::StageBoss && e.bossPhase >= 2) {
+                float pGlow = 0.5f + 0.5f * std::sin(previewTime_ * (e.bossPhase >= 3 ? 9.0f : 5.0f));
+                col = (e.bossPhase >= 3)
+                    ? Color4{255, static_cast<uint8_t>(55 + 65 * pGlow), static_cast<uint8_t>(55 + 45 * pGlow), 255}
+                    : Color4{255, static_cast<uint8_t>(120 + 60 * pGlow), 60, 255};
+            }
             if (e.bossShieldTimer > 0.0f) col = {120, 225, 255, 255};
             if (e.marked) col = {255, 240, 80, 255};
-            if (e.flashTimer > 0.0f) col = {255, 255, 255, 255};
             float r = e.radius;
-            float pop = (e.flashTimer > 0.0f) ? 1.14f : 1.0f;
-            float bob = std::fabs(std::sin(qTime * 9.0f + static_cast<float>(idx) * 1.37f)) * (r * 0.14f);
-            float eRoll = std::sin(qTime * 9.0f + static_cast<float>(idx) * 1.37f) * 7.5f;
-            float eYaw = std::atan2(pPos.x - e.pos.x, pPos.z - e.pos.z) * 57.29578f;
+            float phase = previewTime_ * 8.5f + static_cast<float>(idx) * 1.37f;
+            float bob = 0.0f, eRoll = 0.0f, ePitch = 0.0f;
+            float sqX = 1.0f, sqY = 1.0f, sqZ = 1.0f;
             if (e.kind == EnemyKind::StageBoss) {
-                AssetSlot bSlot = (e.bossType == BossArchetype::Anubis) ? AssetSlot::BossAnubis
-                                : (e.bossType == BossArchetype::BarkVader) ? AssetSlot::BossBarkVader
-                                : AssetSlot::BossChadbark;
-                int bIdx = static_cast<int>(bSlot);
-                if (meshes_[bIdx].loaded) {
-                    // Cleanly unbind outer batch state, draw archetype mesh, then restore outer state
-                    if (vbo != 0) glBindBuffer(GL_ARRAY_BUFFER, 0);
-                    if (tex != 0) { glDisableClientState(GL_TEXTURE_COORD_ARRAY); glDisable(GL_TEXTURE_2D); }
-                    glDisableClientState(GL_NORMAL_ARRAY);
-                    glDisableClientState(GL_VERTEX_ARRAY);
-                    drawMeshOrBox(meshes_[bIdx], meshVbos_[bIdx], texIds_[bIdx],
-                                  e.pos + Vec3{0.0f, r * pop + bob, 0.0f},
-                                  {r * 0.8f * pop, r * pop, r * 0.8f * pop},
-                                  col, eYaw, eRoll);
-                    if (tex != 0) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, tex); }
-                    glEnableClientState(GL_VERTEX_ARRAY);
-                    glEnableClientState(GL_NORMAL_ARRAY);
-                    if (tex != 0) glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-                    if (vbo != 0) {
-                        glBindBuffer(GL_ARRAY_BUFFER, vbo);
-                        glVertexPointer(3, GL_FLOAT, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, x)));
-                        glNormalPointer(GL_FLOAT, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, nx)));
-                        if (tex != 0) glTexCoordPointer(2, GL_FLOAT, sizeof(MeshVertex), reinterpret_cast<const void*>(offsetof(MeshVertex, u)));
-                    } else {
-                        const MeshVertex* base = mesh.vertices.data();
-                        glVertexPointer(3, GL_FLOAT, sizeof(MeshVertex), &base->x);
-                        glNormalPointer(GL_FLOAT, sizeof(MeshVertex), &base->nx);
-                        if (tex != 0) glTexCoordPointer(2, GL_FLOAT, sizeof(MeshVertex), &base->u);
-                    }
-                    continue;
-                }
+                float stomp = std::fabs(std::sin(previewTime_ * (2.6f + (e.bossPhase - 1) * 0.8f) + static_cast<float>(idx)));
+                bob = std::pow(stomp, 0.45f) * (r * 0.12f);
+                float pulse = 1.0f + std::sin(previewTime_ * (3.4f + (e.bossPhase - 1) * 1.2f)) * (0.04f + (e.bossPhase - 1) * 0.02f);
+                sqX = pulse; sqY = pulse; sqZ = pulse;
+                eRoll = std::sin(previewTime_ * (2.6f + (e.bossPhase - 1) * 0.8f)) * 4.5f;
+            } else if (e.kind == EnemyKind::Goblin || e.kind == EnemyKind::Baneling) {
+                bob = std::fabs(std::sin(phase * 1.15f)) * (r * 0.20f);
+                ePitch = 10.0f + std::fabs(std::sin(phase * 1.15f)) * 8.0f;
+                eRoll = std::sin(phase * 1.15f) * 6.0f;
+            } else {
+                bob = std::fabs(std::sin(phase * 0.85f)) * (r * 0.12f);
+                eRoll = std::sin(phase * 0.85f) * 8.0f;
             }
-            drawMeshBound(mesh, vbo, tex, e.pos + Vec3{0.0f, r * pop + bob, 0.0f}, {r * 0.8f * pop, r * pop, r * 0.8f * pop}, col, eYaw, eRoll);
+            if (e.flashTimer > 0.0f) {
+                col = (tex != 0) ? Color4{255, 110, 110, 255} : Color4{255, 255, 255, 255};
+                ePitch -= 18.0f * std::min(1.0f, e.flashTimer * 10.0f);
+                sqX *= 1.18f; sqZ *= 1.18f; sqY *= 0.88f;
+            }
+            float eYaw = std::atan2(pPos.x - e.pos.x, pPos.z - e.pos.z) * 57.29578f;
+            drawMeshBound(mesh, vbo, tex, e.pos + Vec3{0.0f, r + bob, 0.0f}, {r * 0.8f, r, r * 0.8f}, col, eYaw, eRoll, ePitch, sqX, sqY, sqZ);
         }
 
         if (vbo != 0) glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -987,23 +1151,114 @@ void RendererGL::drawEntities(const GameSim& sim) {
     }
 
     const Projectile* pr = sim.projectiles();
+    const float projT = previewTime_;
+    const size_t kMaxBoxVerts = 6144 * 36;
     for (int i = 0; i < MAX_PROJECTILES; ++i) {
         if (!pr[i].active) continue;
         if ((pr[i].pos - pPos).lengthSqXZ() > cullSq) continue;
         if (isBehindCamera(pr[i].pos, 1.5f)) continue;
-        float r = pr[i].radius * 0.48f;
-        pushBox(boxBatch_, pr[i].pos, {r, r, r}, pr[i].color);
+        if (boxBatch_.size() + 6 * 36 > kMaxBoxVerts) break;
+
+        const Projectile& pj = pr[i];
+        float r = std::max(0.12f, pj.radius * 0.48f);
+        float tNorm = (pj.maxLife > 0.001f) ? std::clamp(pj.life / pj.maxLife, 0.0f, 1.0f) : 1.0f;
+        Vec3 dir = pj.vel.normalizedXZ();
+        if (dir.lengthSqXZ() < 0.01f) {
+            dir = (pj.pos - pj.origin).normalizedXZ();
+            if (dir.lengthSqXZ() < 0.01f) dir = {0.0f, 0.0f, 1.0f};
+        }
+        Color4 coreCol = tintColor(pj.color, pj.enemyOwned ? 1.35f : 1.28f);
+
+        switch (pj.kind) {
+            case WeaponKind::MeleeArc: {
+                float baseAng = std::atan2(dir.x, dir.z);
+                float sweep = (1.0f - tNorm - 0.5f) * 1.15f;
+                float arcR = std::max(0.6f, pj.radius * 0.72f);
+                float h = std::max(0.10f, r * 0.34f);
+                for (int s = -1; s <= 1; ++s) {
+                    float a = baseAng + sweep + static_cast<float>(s) * 0.42f;
+                    Vec3 p{pj.origin.x + std::sin(a) * arcR, pj.pos.y, pj.origin.z + std::cos(a) * arcR};
+                    float w = (s == 0) ? (r * 0.46f) : (r * 0.32f);
+                    pushBox(boxBatch_, p, {w, h, w}, (s == 0) ? coreCol : pj.color);
+                }
+                break;
+            }
+            case WeaponKind::Boomerang: {
+                float spin = projT * (pj.returning ? 22.0f : 14.0f) + static_cast<float>(i) * 1.3f;
+                float off = r * 0.78f;
+                float arm = r * 0.32f;
+                float cs = std::cos(spin), sn = std::sin(spin);
+                pushBox(boxBatch_, pj.pos, {arm * 0.9f, r * 0.28f, arm * 0.9f}, coreCol);
+                pushBox(boxBatch_, pj.pos + Vec3{ cs * off, 0.0f,  sn * off}, {arm, r * 0.20f, arm}, pj.color);
+                pushBox(boxBatch_, pj.pos + Vec3{-cs * off, 0.0f, -sn * off}, {arm, r * 0.20f, arm}, pj.color);
+                break;
+            }
+            case WeaponKind::VortexAoE: {
+                for (int tier = 0; tier < 3; ++tier) {
+                    float tf = static_cast<float>(tier);
+                    float a = projT * (8.5f + tf * 2.5f) + tf * 2.1f + static_cast<float>(i);
+                    float orbit = r * (0.25f + tf * 0.28f);
+                    Vec3 p{pj.pos.x + std::cos(a) * orbit, pj.pos.y + tf * r * 0.48f, pj.pos.z + std::sin(a) * orbit};
+                    float w = r * (0.58f - tf * 0.12f);
+                    pushBox(boxBatch_, p, {w, r * 0.26f, w}, (tier == 1) ? coreCol : pj.color);
+                }
+                break;
+            }
+            case WeaponKind::AuraRing:
+            case WeaponKind::ShieldPulse: {
+                float ringR = std::max(0.5f, pj.radius * (0.65f + (1.0f - tNorm) * 0.45f));
+                float seg = std::max(0.14f, r * 0.28f);
+                float h = (pj.kind == WeaponKind::ShieldPulse) ? 0.34f : 0.08f;
+                for (int k = 0; k < 4; ++k) {
+                    float a = projT * 4.0f + static_cast<float>(k) * (kPi * 0.5f);
+                    Vec3 p{pj.pos.x + std::cos(a) * ringR, pj.pos.y - 0.55f, pj.pos.z + std::sin(a) * ringR};
+                    pushBox(boxBatch_, p, {seg, h, seg}, (k & 1) ? coreCol : pj.color);
+                }
+                break;
+            }
+            case WeaponKind::ChainZap: {
+                Vec3 delta = pj.pos - pj.origin;
+                Vec3 perp{-dir.z, 0.0f, dir.x};
+                for (int k = 0; k < 3; ++k) {
+                    float u = (static_cast<float>(k) + 0.5f) / 3.0f;
+                    float j = std::sin(projT * 38.0f + static_cast<float>(i * 7 + k * 3)) * 0.42f;
+                    Vec3 p = pj.origin + delta * u + perp * j;
+                    pushBox(boxBatch_, p, {0.14f, 0.14f, 0.14f}, (k == 1) ? Color4{245, 252, 255, 255} : pj.color);
+                }
+                break;
+            }
+            case WeaponKind::Projectile:
+            default: {
+                float tailOff = r * (pj.enemyOwned ? 0.95f : 1.35f);
+                pushBox(boxBatch_, pj.pos, {r * 0.72f, r * 0.72f, r * 0.72f}, coreCol);
+                pushBox(boxBatch_, pj.pos - dir * tailOff, {r * 0.44f, r * 0.44f, r * 0.44f}, pj.color);
+                break;
+            }
+        }
     }
 
+    const float itemT = sim.stageTimer();
+    const int xpIdx = static_cast<int>(AssetSlot::XpOrb);
+    const int goldIdx = static_cast<int>(AssetSlot::GoldOrb);
     const XpOrb* orbs = sim.xpOrbs();
     for (int i = 0; i < MAX_XP_ORBS; ++i) {
         if (!orbs[i].active) continue;
         if ((orbs[i].pos - pPos).lengthSqXZ() > cullSq) continue;
         if (isBehindCamera(orbs[i].pos, 0.6f)) continue;
-        Color4 col = orbs[i].isGold ? COL_ACCENT_GOLD : COL_XP;
-        pushBox(boxBatch_, orbs[i].pos + Vec3{0.0f, 0.4f, 0.0f}, {0.22f, 0.28f, 0.22f}, col);
+        float oBob = std::sin(itemT * 4.5f + static_cast<float>(i) * 0.9f) * 0.12f;
+        int oIdx = orbs[i].isGold ? goldIdx : xpIdx;
+        if (meshes_[oIdx].loaded) {
+            Color4 oCol = (texIds_[oIdx] != 0) ? Color4{255, 255, 255, 255} : (orbs[i].isGold ? COL_ACCENT_GOLD : COL_XP);
+            drawMeshOrBox(meshes_[oIdx], meshVbos_[oIdx], texIds_[oIdx],
+                          orbs[i].pos + Vec3{0.0f, 0.36f + oBob, 0.0f}, {0.26f, 0.28f, 0.26f},
+                          oCol, std::fmod(itemT * 95.0f + i * 29.0f, 360.0f), 0.0f);
+        } else {
+            Color4 col = orbs[i].isGold ? COL_ACCENT_GOLD : COL_XP;
+            pushBox(boxBatch_, orbs[i].pos + Vec3{0.0f, 0.4f + oBob, 0.0f}, {0.22f, 0.28f, 0.22f}, col);
+        }
     }
 
+    const int pwIdx = static_cast<int>(AssetSlot::PowerUp);
     const PowerUpDrop* pws = sim.powerUps();
     for (int i = 0; i < MAX_POWERUPS; ++i) {
         if (!pws[i].active) continue;
@@ -1017,7 +1272,15 @@ void RendererGL::drawEntities(const GameSim& sim) {
             case PowerUpKind::Nuke:       col = {255, 85, 65, 255}; break;
             default: break;
         }
-        pushBox(boxBatch_, pws[i].pos + Vec3{0.0f, 0.48f, 0.0f}, {0.42f, 0.42f, 0.42f}, col);
+        float wBob = std::sin(itemT * 3.8f + static_cast<float>(i) * 1.4f) * 0.16f;
+        if (meshes_[pwIdx].loaded) {
+            drawMeshOrBox(meshes_[pwIdx], meshVbos_[pwIdx], texIds_[pwIdx],
+                          pws[i].pos + Vec3{0.0f, 0.48f + wBob, 0.0f}, {0.42f, 0.44f, 0.42f},
+                          (texIds_[pwIdx] != 0) ? Color4{255, 255, 255, 255} : col,
+                          std::fmod(itemT * 72.0f + i * 41.0f, 360.0f), 0.0f);
+        } else {
+            pushBox(boxBatch_, pws[i].pos + Vec3{0.0f, 0.48f + wBob, 0.0f}, {0.42f, 0.42f, 0.42f}, col);
+        }
     }
 
     glDisable(GL_LIGHTING);
@@ -1027,7 +1290,11 @@ void RendererGL::drawEntities(const GameSim& sim) {
         glEnable(GL_BLEND);
         glDepthMask(GL_FALSE);
         if (!shadowBatch_.empty()) flushBoxes(shadowBatch_);
-        if (!domeBatch_.empty()) flushBoxes(domeBatch_);
+        if (!domeBatch_.empty()) {
+            glDisable(GL_CULL_FACE);
+            flushBoxes(domeBatch_);
+            glEnable(GL_CULL_FACE);
+        }
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
@@ -1371,14 +1638,22 @@ void RendererGL::drawHud2D(const GameSim& sim) {
     // 1. Title Screen — exact Megabonk layout over live bright 3D forest (01:27)
     if (sim.mode() == GameMode::Title) {
         if (logoTexId_ != 0) {
-            drawTexturedQuad2D(logoTexId_, 290.0f, 44.0f, 380.0f, 110.0f, {255, 255, 255, 255});
+            float maxW = 420.0f, maxH = 140.0f;
+            float lw = (logoW_ > 0) ? static_cast<float>(logoW_) : 380.0f;
+            float lh = (logoH_ > 0) ? static_cast<float>(logoH_) : 110.0f;
+            float sc = std::min(maxW / lw, maxH / lh);
+            float dw = lw * sc, dh = lh * sc;
+            drawTexturedQuad2D(logoTexId_, (kScreenW - dw) * 0.5f, 34.0f + (maxH - dh) * 0.5f, dw, dh, {255, 255, 255, 255});
         } else {
             drawTextOutlined(262.0f, 64.0f, 6.2f, "OPENBONK", COL_TEXT_WHITE, COL_OUTLINE_DARK);
             drawTextOutlined(298.0f, 118.0f, 1.65f, "NO, YOU CANT SPEEDRUN THIS GAME", COL_ACCENT_GOLD, COL_OUTLINE_DARK);
         }
 
         // Center primary buttons (PLAY / UNLOCKS)
-        static const char* kMenuLabels[6] = {"PLAY", "CHARACTERS", "UNLOCKS", "SHOP", "SETTINGS", "EXIT"};
+        const char* kMenuLabels[6] = {
+            "PLAY", "CHARACTERS", "UNLOCKS", "SHOP (SOON)",
+            sim.lowPerfMode() ? "PERF: ON" : "PERF: OFF", "EXIT"
+        };
         int selMenu = sim.selectedMenuIndex();
 
         // Center PLAY (index 0) and UNLOCKS (index 2)
@@ -1402,7 +1677,7 @@ void RendererGL::drawHud2D(const GameSim& sim) {
             float by = 290.0f + s * 46.0f;
             drawBevelPanel(28.0f, by, 174.0f, 36.0f, sel ? COL_PANEL_HOVER : COL_PANEL,
                            COL_BORDER_OUTER, sel ? COL_ACCENT_GOLD : COL_BORDER_INNER);
-            drawTextOutlined(48.0f, by + 11.0f, 1.65f, kMenuLabels[idx], sel ? COL_ACCENT_GOLD : COL_TEXT_WHITE);
+            drawTextOutlined(48.0f, by + 11.0f, 1.65f, kMenuLabels[idx], sel ? COL_ACCENT_GOLD : ((idx == 3) ? COL_TEXT_MUTED : COL_TEXT_WHITE));
         }
 
         // Top-right Silver coin readout
@@ -1423,7 +1698,7 @@ void RendererGL::drawHud2D(const GameSim& sim) {
 
     // 2. Character Select (beveled roster grid on left + live 3D preview center + detail card right)
     if (sim.mode() == GameMode::CharSelect) {
-        int sel = sim.selectedCharIndex();
+        int sel = std::clamp(sim.selectedCharIndex(), 0, static_cast<int>(CharId::COUNT) - 1);
         const CharacterDef& cd = kCharacters[sel];
         drawQuad2D(0, 0, kScreenW, kScreenH, {6, 10, 12, 130});
 
@@ -1442,8 +1717,8 @@ void RendererGL::drawHud2D(const GameSim& sim) {
                            COL_BORDER_OUTER,
                            isSel ? COL_ACCENT_GOLD : (unlocked ? COL_BORDER_INNER : COL_BORDER_MUTED));
             drawQuad2D(gx + 3.0f, gy + 3.0f, 66.0f, 6.0f, unlocked ? kCharacters[i].color : Color4{92, 42, 46, 220});
-            if (charPortraitTexIds_[i] != 0 && unlocked) {
-                drawTexturedQuad2D(charPortraitTexIds_[i], gx + 14.0f, gy + 10.0f, 44.0f, 44.0f, {255, 255, 255, 255});
+            if (charPortraitTexIds_[i] != 0) {
+                drawTexturedQuad2D(charPortraitTexIds_[i], gx + 14.0f, gy + 10.0f, 44.0f, 44.0f, unlocked ? Color4{255, 255, 255, 255} : Color4{88, 92, 98, 220});
             } else {
                 char tag[4];
                 shortTag(kCharacters[i].name, tag);
@@ -1454,15 +1729,34 @@ void RendererGL::drawHud2D(const GameSim& sim) {
         // Right detail card matching Map/Character Select card (00:00 / 01:40)
         drawBevelPanel(602.0f, 20.0f, 334.0f, 446.0f, COL_PANEL, COL_BORDER_OUTER, COL_BORDER_INNER);
         drawQuad2D(602.0f, 20.0f, 334.0f, 10.0f, cd.color);
+        CharId selId = static_cast<CharId>(sel);
+        bool selUnlocked = sim.isCharacterUnlocked(selId);
+        drawBevelPanel(854.0f, 42.0f, 64.0f, 64.0f, COL_PANEL_DARK, COL_BORDER_OUTER, selUnlocked ? cd.color : COL_BORDER_MUTED);
+        if (charPortraitTexIds_[sel] != 0) {
+            drawTexturedQuad2D(charPortraitTexIds_[sel], 857.0f, 45.0f, 58.0f, 58.0f, selUnlocked ? Color4{255, 255, 255, 255} : Color4{88, 92, 98, 220});
+        } else {
+            drawQuad2D(857.0f, 45.0f, 58.0f, 58.0f, selUnlocked ? cd.color : Color4{72, 76, 82, 220});
+            char tag[4];
+            shortTag(cd.name, tag);
+            drawTextOutlined(866.0f, 66.0f, 2.0f, tag, selUnlocked ? COL_TEXT_WHITE : Color4{120, 126, 132, 220});
+        }
         drawTextOutlined(620.0f, 44.0f, 2.5f, cd.name, cd.color);
         std::snprintf(buf, sizeof(buf), "HP %d    SPD %.1f", static_cast<int>(cd.baseHp), cd.baseSpeed);
         drawText(620.0f, 84.0f, 1.55f, buf, COL_TEXT_WHITE);
-        std::snprintf(buf, sizeof(buf), "WEAPON: %s", kWeapons[static_cast<int>(cd.startWeapon)].name);
-        drawText(620.0f, 114.0f, 1.45f, buf, COL_ACCENT_GOLD);
-        drawText(620.0f, 152.0f, 1.35f, cd.passiveDesc, {178, 218, 240, 255});
+        int startW = static_cast<int>(cd.startWeapon);
+        drawBevelPanel(620.0f, 112.0f, 42.0f, 42.0f, COL_PANEL_DARK, COL_BORDER_OUTER, COL_ACCENT_GOLD);
+        if (weaponIconTexIds_[startW] != 0) {
+            drawTexturedQuad2D(weaponIconTexIds_[startW], 623.0f, 115.0f, 36.0f, 36.0f, {255, 255, 255, 255});
+        } else {
+            char wtag[4];
+            shortTag(kWeapons[startW].name, wtag);
+            drawText(625.0f, 127.0f, 1.35f, wtag, COL_ACCENT_GOLD);
+        }
+        std::snprintf(buf, sizeof(buf), "WEAPON: %s", kWeapons[startW].name);
+        drawText(672.0f, 126.0f, 1.45f, buf, COL_ACCENT_GOLD);
+        drawText(620.0f, 170.0f, 1.35f, cd.passiveDesc, {178, 218, 240, 255});
 
-        CharId selId = static_cast<CharId>(sel);
-        if (!sim.isCharacterUnlocked(selId)) {
+        if (!selUnlocked) {
             std::snprintf(buf, sizeof(buf), "COST %d SILV | %d KILLS", cd.silverCost, cd.reqKills);
             drawText(620.0f, 272.0f, 1.35f, buf, {255, 128, 118, 255});
             std::snprintf(buf, sizeof(buf), "SHRINES REQ: %d", cd.reqShrines);
@@ -1519,7 +1813,7 @@ void RendererGL::drawHud2D(const GameSim& sim) {
     drawTextOutlined(86, 54, 1.45f, buf, COL_TEXT_WHITE);
 
     // Character Portrait + LVL badge directly below HP bar
-    int curCharIdx = static_cast<int>(sim.player().charId);
+    int curCharIdx = std::clamp(static_cast<int>(sim.player().charId), 0, static_cast<int>(CharId::COUNT) - 1);
     drawBevelPanel(16, 76, 42, 42, COL_PANEL_DARK, COL_BORDER_OUTER, COL_BORDER_INNER);
     if (charPortraitTexIds_[curCharIdx] != 0) {
         drawTexturedQuad2D(charPortraitTexIds_[curCharIdx], 18, 78, 38, 38, {255, 255, 255, 255});
@@ -1550,7 +1844,7 @@ void RendererGL::drawHud2D(const GameSim& sim) {
         drawTextOutlined(56, slotY + 12, 1.1f, buf, COL_TEXT_WHITE);
         slotY += 40.0f;
     }
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < MAX_EQUIP_TOMES; ++i) {
         const EquippedTome& t = sim.player().tomes[i];
         if (!t.active) continue;
         drawBevelPanel(16, slotY, 34, 34, COL_PANEL_DARK, COL_BORDER_OUTER, COL_XP);
@@ -1611,12 +1905,16 @@ void RendererGL::drawHud2D(const GameSim& sim) {
         const Structure* st = sim.structures();
         for (int i = 0; i < MAX_STRUCTURES; ++i) {
             if (!st[i].active || st[i].completed) continue;
-            if (st[i].kind != StructureKind::ChargeShrine &&
-                st[i].kind != StructureKind::GoldenChargeShrine &&
-                st[i].kind != StructureKind::Chest) continue;
+            if (st[i].kind != StructureKind::Chest) continue;
             if ((st[i].pos - sim.player().pos).lengthSqXZ() > 18.0f * 18.0f) continue;
-            if (projectWorldToScreen(st[i].pos + Vec3{0.0f, 4.1f, 0.0f}, sx, sy)) {
+            if (projectWorldToScreen(st[i].pos + Vec3{0.0f, 3.0f, 0.0f}, sx, sy)) {
                 drawTextOutlined(sx - 4.0f, sy - 8.0f, 2.2f, "!", COL_TEXT_WHITE);
+            }
+        }
+        if (sim.cantAffordTimer() > 0.0f) {
+            float lift = (1.1f - sim.cantAffordTimer()) * 1.4f;
+            if (projectWorldToScreen(sim.cantAffordPos() + Vec3{0.0f, lift, 0.0f}, sx, sy)) {
+                drawTextOutlined(sx - 58.0f, sy - 8.0f, 1.45f, "CAN'T AFFORD", COL_HP);
             }
         }
     }
@@ -1631,20 +1929,32 @@ void RendererGL::drawHud2D(const GameSim& sim) {
         drawTextOutlined(392, 426, 1.4f, buf, sc);
     }
     if (const char* prompt = sim.nearbyInteractPrompt()) {
-        drawBevelPanel(340, 480, 280, 28, COL_PANEL, COL_BORDER_OUTER, COL_ACCENT_GOLD);
-        drawTextOutlined(360, 488, 1.45f, prompt, COL_ACCENT_GOLD);
+        bool needGold = (std::strstr(prompt, "NEED MORE GOLD") != nullptr);
+        Color4 pCol = needGold ? COL_HP : COL_ACCENT_GOLD;
+        drawBevelPanel(340, 480, 280, 28, COL_PANEL, COL_BORDER_OUTER, pCol);
+        drawTextOutlined(360, 488, 1.45f, prompt, pCol);
     }
     drawMinimap(sim);
 
     // 4. Level-Up / Shrine Upgrade Offers (exact 3-column Megabonk layout from 02:05!)
     if (sim.mode() == GameMode::LevelUp || sim.mode() == GameMode::ShrineOffer) {
         drawQuad2D(0, 0, kScreenW, kScreenH, COL_BG_DIM);
+        if (sim.mode() == GameMode::LevelUp) {
+            static const Color4 kRainbow[6] = {
+                {240, 68, 68, 255}, {250, 148, 48, 255}, {255, 224, 58, 255},
+                {78, 222, 118, 255}, {68, 172, 255, 255}, {214, 86, 255, 255}
+            };
+            float segW = static_cast<float>(kScreenW) / 6.0f;
+            for (int ri = 0; ri < 6; ++ri) {
+                drawQuad2D(ri * segW, 0.0f, segW + 1.0f, 10.0f, kRainbow[ri]);
+            }
+        }
         drawInventoryPanel(sim, 16.0f, 76.0f, 204.0f, 386.0f);
         drawStatsPanel(sim, 740.0f, 76.0f, 204.0f, 386.0f);
 
         drawBevelPanel(238.0f, 76.0f, 484.0f, 386.0f, COL_PANEL, COL_BORDER_OUTER, COL_BORDER_INNER);
         drawTextOutlined(342.0f, 92.0f, 2.3f,
-                         sim.mode() == GameMode::LevelUp ? "UPGRADE OFFERS" : "SHRINE OFFERS",
+                         sim.mode() == GameMode::LevelUp ? "UPGRADE OFFERS" : "CHARGE SHRINE",
                          COL_TEXT_WHITE);
 
         const Offer* offs = sim.currentOffers();
@@ -1674,6 +1984,28 @@ void RendererGL::drawHud2D(const GameSim& sim) {
 
             // Rarity label + Title + Level/Stat delta
             drawTextOutlined(336.0f, cy + 10.0f, 1.2f, rarityName(offs[i].rarity), rcol);
+            if (sim.mode() == GameMode::LevelUp && (offs[i].isWeapon || offs[i].isTome)) {
+                int ownedLvl = 0;
+                if (offs[i].isWeapon) {
+                    for (int wi = 0; wi < MAX_EQUIP_WEAPONS; ++wi) {
+                        if (sim.player().weapons[wi].active && sim.player().weapons[wi].id == offs[i].weaponId)
+                            ownedLvl = sim.player().weapons[wi].level;
+                    }
+                } else {
+                    for (int ti = 0; ti < MAX_EQUIP_TOMES; ++ti) {
+                        if (sim.player().tomes[ti].active && sim.player().tomes[ti].id == offs[i].tomeId)
+                            ownedLvl = sim.player().tomes[ti].level;
+                    }
+                }
+                if (ownedLvl == 0) {
+                    drawPanel(646.0f, cy + 8.0f, 48.0f, 20.0f, {24, 62, 34, 240}, {74, 222, 128, 255}, 1.5f);
+                    drawTextOutlined(654.0f, cy + 12.0f, 1.15f, "NEW", {120, 255, 150, 255});
+                } else {
+                    char lvBuf[16];
+                    std::snprintf(lvBuf, sizeof(lvBuf), "LVL %d", ownedLvl + 1);
+                    drawTextOutlined(636.0f, cy + 10.0f, 1.2f, lvBuf, COL_ACCENT_GOLD);
+                }
+            }
             drawTextOutlined(336.0f, cy + 28.0f, 1.9f, offs[i].title, COL_TEXT_WHITE);
             drawText(336.0f, cy + 54.0f, 1.25f, offs[i].desc, COL_TEXT_MUTED);
         }
@@ -1695,7 +2027,7 @@ void RendererGL::drawHud2D(const GameSim& sim) {
         drawText(578.0f, 424.0f, 1.15f, buf, sim.banishCharges() > 0 ? COL_PORTAL : COL_TEXT_MUTED);
     } else if (sim.mode() == GameMode::ChestRoll) {
         // Exact Megabonk Chest Opening screen with Inventory + Stats panels & fanning light rays (02:30, 16:40!)
-        int cur = static_cast<int>(sim.chestRollDisplayItem());
+        int cur = std::clamp(static_cast<int>(sim.chestRollDisplayItem()), 0, static_cast<int>(ItemId::COUNT) - 1);
         const ItemDef& defCur = kItems[cur];
         Color4 rcol = rarityColor(defCur.rarity);
         bool landed = sim.chestRollLanded();
@@ -1706,6 +2038,10 @@ void RendererGL::drawHud2D(const GameSim& sim) {
         drawStatsPanel(sim, 740.0f, 76.0f, 204.0f, 386.0f);
 
         drawBevelPanel(238.0f, 76.0f, 484.0f, 386.0f, {16, 26, 30, 245}, COL_BORDER_OUTER, COL_BORDER_INNER);
+        if (landed) {
+            Color4 beamCol = (defCur.rarity == Rarity::Common) ? Color4{84, 232, 138, 92} : Color4{rcol.r, rcol.g, rcol.b, 92};
+            drawQuad2D(442.0f, 76.0f, 76.0f, 220.0f, beamCol);
+        }
 
         // Fanning rarity light rays rising from chest (matching green/magenta bursts in video!)
         Color4 rayCol = {rcol.r, rcol.g, rcol.b, static_cast<uint8_t>(landed ? 150 : 90)};
@@ -1762,15 +2098,27 @@ void RendererGL::drawHud2D(const GameSim& sim) {
     } else if (sim.mode() == GameMode::GameOver || sim.mode() == GameMode::Victory) {
         bool vic = (sim.mode() == GameMode::Victory);
         drawQuad2D(0, 0, kScreenW, kScreenH, COL_BG_DIM);
-        drawBevelPanel(240.0f, 120.0f, 480.0f, 294.0f, COL_PANEL, COL_BORDER_OUTER, vic ? COL_SHRINE : COL_PORTAL);
-        drawTextOutlined(336.0f, 152.0f, 4.0f, vic ? "VICTORY!" : "YOU DED", vic ? COL_SHRINE : COL_PORTAL);
+        drawInventoryPanel(sim, 16.0f, 76.0f, 204.0f, 386.0f);
+        drawStatsPanel(sim, 740.0f, 76.0f, 204.0f, 386.0f);
+        drawBevelPanel(238.0f, 76.0f, 484.0f, 386.0f, COL_PANEL, COL_BORDER_OUTER, vic ? COL_SHRINE : COL_PORTAL);
+        drawTextOutlined(338.0f, 102.0f, 3.8f, vic ? "VICTORY!" : "YOU DED", vic ? COL_SHRINE : COL_PORTAL);
+        drawBevelPanel(438.0f, 152.0f, 84.0f, 84.0f, COL_PANEL_DARK, COL_BORDER_OUTER, vic ? COL_SHRINE : COL_PORTAL);
+        if (charPortraitTexIds_[curCharIdx] != 0) {
+            drawTexturedQuad2D(charPortraitTexIds_[curCharIdx], 442.0f, 156.0f, 76.0f, 76.0f, {255, 255, 255, 255});
+        } else {
+            drawQuad2D(442.0f, 156.0f, 76.0f, 76.0f, kCharacters[curCharIdx].color);
+            char tag[4];
+            shortTag(kCharacters[curCharIdx].name, tag);
+            drawTextOutlined(456.0f, 184.0f, 2.4f, tag, COL_TEXT_WHITE);
+        }
+        drawTextOutlined(412.0f, 246.0f, 1.55f, kCharacters[curCharIdx].name, kCharacters[curCharIdx].color);
         std::snprintf(buf, sizeof(buf), "KILLS   %d", sim.player().kills);
-        drawTextOutlined(352.0f, 224.0f, 2.0f, buf, COL_TEXT_WHITE);
+        drawTextOutlined(358.0f, 282.0f, 2.0f, buf, COL_TEXT_WHITE);
         std::snprintf(buf, sizeof(buf), "SCORE   %d", static_cast<int>(sim.player().runScore));
-        drawTextOutlined(352.0f, 258.0f, 2.0f, buf, COL_ACCENT_GOLD);
+        drawTextOutlined(358.0f, 314.0f, 2.0f, buf, COL_ACCENT_GOLD);
         std::snprintf(buf, sizeof(buf), "SILVER  %d", sim.player().silver);
-        drawTextOutlined(352.0f, 292.0f, 2.0f, buf, COL_TEXT_MUTED);
-        drawTextOutlined(320.0f, 354.0f, 1.85f, "PRESS X FOR CHARACTERS", COL_TEXT_WHITE);
+        drawTextOutlined(358.0f, 346.0f, 2.0f, buf, COL_TEXT_MUTED);
+        drawTextOutlined(316.0f, 412.0f, 1.85f, "PRESS X FOR CHARACTERS", COL_TEXT_WHITE);
     }
 
     flush2D();
@@ -1781,14 +2129,14 @@ void RendererGL::drawHud2D(const GameSim& sim) {
 
 void RendererGL::render(const GameSim& sim) {
     // Authentic Megabonk fog & horizon colors (sampled from video frames!)
-    GLfloat fogCol[4] = {0.29f, 0.49f, 0.47f, 1.0f}; // Misty teal-green Forest
+    GLfloat fogCol[4] = {0.26f, 0.46f, 0.44f, 1.0f}; // Misty teal-green Forest
     if (sim.stage() == StageId::Desert)      { fogCol[0] = 0.76f; fogCol[1] = 0.60f; fogCol[2] = 0.36f; }
     else if (sim.stage() == StageId::Crypt)  { fogCol[0] = 0.10f; fogCol[1] = 0.09f; fogCol[2] = 0.16f; }
     glClearColor(fogCol[0], fogCol[1], fogCol[2], 1.0f);
 
     float fogEnd = sim.lowPerfMode() ? 50.0f : 72.0f;
     glFogfv(GL_FOG_COLOR, fogCol);
-    glFogf(GL_FOG_START, fogEnd * 0.38f);
+    glFogf(GL_FOG_START, fogEnd * 0.48f);
     glFogf(GL_FOG_END, fogEnd);
 
     const PlayerState& p = sim.player();
@@ -1802,13 +2150,14 @@ void RendererGL::render(const GameSim& sim) {
     static float sTitleOrbit = 0.0f;
     float camYaw = p.yaw;
     float camPitch = p.pitch;
+    previewTime_ += 1.0f / 30.0f;
     if (sim.mode() == GameMode::Title) {
         sTitleOrbit += 0.005f;
         camYaw = sTitleOrbit;
         camPitch = 0.24f;
     } else if (sim.mode() == GameMode::CharSelect) {
         camYaw = p.yaw + kPi * 0.92f;
-        camPitch = 0.18f;
+        camPitch = 0.16f;
     }
     float camDist = (sim.mode() == GameMode::Title) ? 21.0f : (sim.mode() == GameMode::CharSelect ? 7.5f : 14.5f);
     float camX = p.pos.x - std::sin(camYaw) * std::cos(camPitch) * camDist;
@@ -1816,8 +2165,8 @@ void RendererGL::render(const GameSim& sim) {
     float camZ = p.pos.z - std::cos(camYaw) * std::cos(camPitch) * camDist;
     if (p.hitShakeTimer > 0.0f) {
         float mag = p.hitShakeTimer * 1.1f;
-        camX += std::sin(sim.stageTimer() * 97.0f) * mag;
-        camY += std::cos(sim.stageTimer() * 113.0f) * mag;
+        camX += std::sin(previewTime_ * 97.0f) * mag;
+        camY += std::cos(previewTime_ * 113.0f) * mag;
     }
     camPos_ = {camX, camY, camZ};
     Vec3 toTarget{p.pos.x - camX, (p.pos.y + 1.0f) - camY, p.pos.z - camZ};
@@ -1836,7 +2185,6 @@ void RendererGL::render(const GameSim& sim) {
     glEnable(GL_LIGHTING);
     drawEntities(sim);
     glDisable(GL_LIGHTING);
-    glDisable(GL_NORMALIZE);
     glDisable(GL_FOG);
     drawHud2D(sim);
 

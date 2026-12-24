@@ -196,6 +196,8 @@ int main() {
         ob::MusicContext mctx = ob::MusicContext::Stage;
         if (gSim.mode() == ob::GameMode::Title || gSim.mode() == ob::GameMode::CharSelect) {
             mctx = ob::MusicContext::Menu;
+        } else if (gSim.mode() == ob::GameMode::Victory) {
+            mctx = ob::MusicContext::Victory;
         } else if (gSim.mode() == ob::GameMode::ChestRoll) {
             mctx = ob::MusicContext::Chest;
         } else if (gSim.activeBossCount() > 0) {

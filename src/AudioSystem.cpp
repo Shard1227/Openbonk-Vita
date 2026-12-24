@@ -56,6 +56,7 @@ static void slugifyAudio(const char* src, char* dst, size_t dstLen) {
 }
 
 static inline int16_t clampS16(float v) {
+    if (!std::isfinite(v)) return 0;
     if (v > 32767.0f) return 32767;
     if (v < -32768.0f) return -32768;
     return static_cast<int16_t>(v);
@@ -74,9 +75,10 @@ static inline int16_t readSampleAsS16(const uint8_t* ptr, uint16_t fmtTag, uint1
         return s;
     }
     if (bits == 24) {
-        int32_t v = (static_cast<int32_t>(ptr[0]) << 8) |
-                    (static_cast<int32_t>(ptr[1]) << 16) |
-                    (static_cast<int32_t>(ptr[2]) << 24);
+        uint32_t u = (static_cast<uint32_t>(ptr[0]) << 8) |
+                     (static_cast<uint32_t>(ptr[1]) << 16) |
+                     (static_cast<uint32_t>(ptr[2]) << 24);
+        int32_t v = static_cast<int32_t>(u);
         return static_cast<int16_t>(v >> 16);
     }
     if (bits == 32) {
@@ -123,7 +125,7 @@ static bool parseWavHeader(FILE* f, const char* path, WavStream& out, FILE* logF
         char chunkId[4] = {};
         uint32_t chunkSize = 0;
         if (std::fread(chunkId, 1, 4, f) != 4 || std::fread(&chunkSize, 4, 1, f) != 1) break;
-        if (chunkSize > 0x7FFFFFFFu) break;
+        if (chunkSize > 0x7FFFFFFEu) break;
 
         if (std::memcmp(chunkId, "fmt ", 4) == 0 && chunkSize >= 16) {
             uint32_t byteRate = 0;
@@ -155,12 +157,14 @@ static bool parseWavHeader(FILE* f, const char* path, WavStream& out, FILE* logF
             }
             std::fseek(f, static_cast<long>(remaining + (chunkSize & 1u)), SEEK_CUR);
             fmtSeen = true;
+            if (dataSeen) break;
         } else if (std::memcmp(chunkId, "data", 4) == 0) {
             long pos = std::ftell(f);
             if (pos < 0) break;
             dataOffset = static_cast<uint32_t>(pos);
             dataChunkSize = chunkSize;
             dataSeen = true;
+            if (fmtSeen || chunkSize == 0) break;
             std::fseek(f, static_cast<long>(chunkSize + (chunkSize & 1u)), SEEK_CUR);
         } else {
             std::fseek(f, static_cast<long>(chunkSize + (chunkSize & 1u)), SEEK_CUR);
@@ -174,7 +178,7 @@ static bool parseWavHeader(FILE* f, const char* path, WavStream& out, FILE* logF
 
     bool validFmt = ((fmtTag == 1 && (bits == 8 || bits == 16 || bits == 24 || bits == 32)) ||
                      (fmtTag == 3 && bits == 32));
-    if (!validFmt || channels == 0 || sampleRate < 4000u || sampleRate > 192000u) {
+    if (!validFmt || channels == 0 || channels > 8u || sampleRate < 4000u || sampleRate > 192000u) {
         if (logFile) std::fprintf(logFile, "[AUDIO SKIP] %s (unsupported fmt=%u ch=%u rate=%u bits=%u)\n",
                                   path, fmtTag, channels, sampleRate, bits);
         return false;
@@ -231,12 +235,9 @@ static bool loadWavUniversal(const char* path, WavClip& out, size_t maxOutBytes,
         return false;
     }
 
-    size_t maxSrcFrames = (maxOutBytes / 4u) * 2u;
-    if (hdr.sampleRate > kTargetRate) {
-        maxSrcFrames = static_cast<size_t>(
-            std::ceil(static_cast<double>(maxOutBytes / 4u) *
-                      (static_cast<double>(hdr.sampleRate) / static_cast<double>(kTargetRate)))) + 4u;
-    }
+    size_t maxSrcFrames = static_cast<size_t>(
+        std::ceil(static_cast<double>(maxOutBytes / 4u) *
+                  (static_cast<double>(hdr.sampleRate) / static_cast<double>(kTargetRate)))) + 4u;
     size_t inFramesTotal = hdr.dataSize / hdr.frameBytes;
     size_t framesToRead = std::min(inFramesTotal, maxSrcFrames);
     if (framesToRead == 0) { std::fclose(f); return false; }
@@ -275,10 +276,10 @@ static bool loadWavUniversal(const char* path, WavClip& out, size_t maxOutBytes,
         if (outFrames > maxOutFrames) outFrames = maxOutFrames;
 
         out.samples.resize(outFrames * 2u);
-        double ratio = static_cast<double>(inFrames - 1) / static_cast<double>(std::max<size_t>(1, outFrames - 1));
+        double ratio = static_cast<double>(hdr.sampleRate) / static_cast<double>(kTargetRate);
         for (size_t i = 0; i < outFrames; ++i) {
             double pos = static_cast<double>(i) * ratio;
-            size_t i0 = static_cast<size_t>(pos);
+            size_t i0 = std::min(inFrames - 1, static_cast<size_t>(pos));
             size_t i1 = std::min(inFrames - 1, i0 + 1);
             float frac = static_cast<float>(pos - static_cast<double>(i0));
             float l0 = static_cast<float>(stereo[i0 * 2u]);
@@ -305,9 +306,10 @@ static WavStream gMusicStage;
 static WavStream gMusicBoss;
 static WavStream gMusicChest;
 static WavStream gMusicMenu;
+static WavStream gMusicVictory;
 
 #ifdef __vita__
-static constexpr int kMixFrames = 2048;
+static constexpr int kMixFrames = 1024; // ~23.2 ms latency (< 1 frame @ 30 FPS)
 static constexpr int kMixSamples = kMixFrames * 2;
 static constexpr int kMaxVoices = 12;
 static constexpr size_t kStreamChunkFrames = 8192u; // ~185.8 ms stereo runway (32 KiB)
@@ -321,8 +323,12 @@ struct SfxVoice {
 
 static int gMixPort = -1;
 static int16_t gMixBuf[kMixSamples];
+static int32_t gAccumBuf[kMixSamples];
 static SfxVoice gVoices[kMaxVoices];
 static int gNextStealSlot = 0;
+static uint32_t gMixTick = 10;
+static uint32_t gLastEventTick[10] = {};
+static uint32_t gLastWeaponTick[kMaxWeaponSfx] = {};
 
 // Single active disk-streaming BGM handle owned exclusively by ob_audio_worker.
 static MusicContext gLastMusicCtx = static_cast<MusicContext>(0xFF);
@@ -334,6 +340,7 @@ static uint8_t gStreamRaw[kStreamChunkBytes];
 static int16_t gStreamPcm[kStreamChunkFrames * 2u];
 static size_t gStreamFramesAvail = 0;
 static size_t gStreamFramesRead  = 0;
+static size_t gStreamRawFrames   = 0;
 static int gFadeInFramesLeft = 0;
 static double gResamplePhase = 0.0;
 static int16_t gPrevSrcL = 0;
@@ -341,8 +348,14 @@ static int16_t gPrevSrcR = 0;
 
 static void closeActiveBgm() {
     if (gBgmFile) {
-        if (gLastMusicCtx == MusicContext::Stage) {
-            gSavedStageBytePos = gBgmBytePos;
+        if (gLastMusicCtx == MusicContext::Stage && gActiveTrack && gActiveTrack->frameBytes > 0) {
+            size_t unreadOut = (gStreamFramesAvail > gStreamFramesRead) ? (gStreamFramesAvail - gStreamFramesRead) : 0u;
+            size_t unreadSrc = (gActiveTrack->sampleRate != kTargetRate)
+                             ? static_cast<size_t>(static_cast<double>(unreadOut) * (static_cast<double>(gActiveTrack->sampleRate) / static_cast<double>(kTargetRate)))
+                             : unreadOut;
+            uint32_t unreadBytes = static_cast<uint32_t>(unreadSrc * gActiveTrack->frameBytes);
+            uint32_t accuratePos = (gBgmBytePos > unreadBytes) ? (gBgmBytePos - unreadBytes) : 0u;
+            gSavedStageBytePos = (accuratePos / gActiveTrack->frameBytes) * gActiveTrack->frameBytes;
         }
         std::fclose(gBgmFile);
         gBgmFile = nullptr;
@@ -351,6 +364,7 @@ static void closeActiveBgm() {
     gBgmBytePos = 0;
     gStreamFramesAvail = 0;
     gStreamFramesRead = 0;
+    gStreamRawFrames = 0;
 }
 
 static void openActiveBgm(WavStream* track, MusicContext ctx) {
@@ -358,7 +372,6 @@ static void openActiveBgm(WavStream* track, MusicContext ctx) {
     if (!track || !track->valid) return;
     FILE* f = std::fopen(track->path, "rb");
     if (!f) {
-        track->valid = false;
         return;
     }
     std::setvbuf(f, nullptr, _IONBF, 0);
@@ -372,6 +385,7 @@ static void openActiveBgm(WavStream* track, MusicContext ctx) {
     gBgmBytePos = resumePos;
     gStreamFramesAvail = 0;
     gStreamFramesRead = 0;
+    gStreamRawFrames = 0;
     gFadeInFramesLeft = 128; // ~2.9 ms ramp prevents click on track switch
     gResamplePhase = 0.0;
     gPrevSrcL = 0;
@@ -412,10 +426,15 @@ static bool refillBgmChunk() {
         return gStreamFramesAvail > 0;
     }
 
-    // Fallback streaming conversion for manually placed mono/8/24/32-bit/float/other-rate WAVs
+    // Fallback streaming conversion for mono/8/24/32-bit/float/other-rate WAVs (retains tail frames)
     size_t maxInFrames = std::min(kStreamChunkFrames, kStreamChunkBytes / t.frameBytes);
     if (maxInFrames == 0) return false;
-    size_t gotBytes = 0;
+    size_t keepBytes = gStreamRawFrames * t.frameBytes;
+    if (keepBytes >= maxInFrames * t.frameBytes) {
+        keepBytes = 0;
+        gStreamRawFrames = 0;
+    }
+    size_t gotBytes = keepBytes;
     int retries = 0;
     size_t targetInBytes = maxInFrames * t.frameBytes;
     while (gotBytes < targetInBytes && retries < 2) {
@@ -452,31 +471,41 @@ static bool refillBgmChunk() {
             gStreamPcm[i * 2u + 1u] = r;
         }
         gStreamFramesAvail = copyFrames;
+        gStreamRawFrames = 0;
     } else {
         double step = static_cast<double>(t.sampleRate) / static_cast<double>(kTargetRate);
         size_t outIdx = 0;
+        size_t consumed = 0;
         while (outIdx < kStreamChunkFrames) {
             size_t i0 = static_cast<size_t>(std::floor(gResamplePhase));
-            if (i0 >= inFrames) {
-                gResamplePhase -= static_cast<double>(inFrames);
+            if (i0 + 1u >= inFrames) {
+                // Retain last unconsumed tail frames for seamless next-chunk interpolation
+                consumed = std::min(i0, inFrames);
                 break;
             }
             float frac = static_cast<float>(gResamplePhase - static_cast<double>(i0));
             const uint8_t* f0 = gStreamRaw + i0 * t.frameBytes;
+            const uint8_t* f1 = gStreamRaw + (i0 + 1u) * t.frameBytes;
             int16_t l0 = readSampleAsS16(f0, t.fmtTag, t.bits);
             int16_t r0 = (t.channels >= 2) ? readSampleAsS16(f0 + bps, t.fmtTag, t.bits) : l0;
-            int16_t l1 = l0, r1 = r0;
-            if (i0 + 1u < inFrames) {
-                const uint8_t* f1 = gStreamRaw + (i0 + 1u) * t.frameBytes;
-                l1 = readSampleAsS16(f1, t.fmtTag, t.bits);
-                r1 = (t.channels >= 2) ? readSampleAsS16(f1 + bps, t.fmtTag, t.bits) : l1;
-            }
+            int16_t l1 = readSampleAsS16(f1, t.fmtTag, t.bits);
+            int16_t r1 = (t.channels >= 2) ? readSampleAsS16(f1 + bps, t.fmtTag, t.bits) : l1;
             gStreamPcm[outIdx * 2u]      = clampS16(static_cast<float>(l0) + (static_cast<float>(l1 - l0) * frac));
             gStreamPcm[outIdx * 2u + 1u] = clampS16(static_cast<float>(r0) + (static_cast<float>(r1 - r0) * frac));
             gPrevSrcL = l0; gPrevSrcR = r0;
             ++outIdx;
             gResamplePhase += step;
         }
+        size_t tail = (inFrames > consumed) ? (inFrames - consumed) : 0u;
+        if (tail > 0 && consumed > 0) {
+            std::memmove(gStreamRaw, gStreamRaw + consumed * t.frameBytes, tail * t.frameBytes);
+            gResamplePhase -= static_cast<double>(consumed);
+            if (gResamplePhase < 0.0) gResamplePhase = 0.0;
+        } else if (consumed >= inFrames) {
+            gResamplePhase -= static_cast<double>(inFrames);
+            if (gResamplePhase < 0.0) gResamplePhase = 0.0;
+        }
+        gStreamRawFrames = tail;
         gStreamFramesAvail = outIdx;
     }
     return gStreamFramesAvail > 0;
@@ -510,6 +539,8 @@ bool AudioSystem::init() {
     openWavStream(path, gMusicChest, logFile);
     std::snprintf(path, sizeof(path), "%s/music_menu.wav", kAudioRoot);
     openWavStream(path, gMusicMenu, logFile);
+    std::snprintf(path, sizeof(path), "%s/music_victory.wav", kAudioRoot);
+    openWavStream(path, gMusicVictory, logFile);
 
     if (logFile) std::fclose(logFile);
 
@@ -560,6 +591,7 @@ void AudioSystem::shutdown() {
     gMusicBoss = WavStream{};
     gMusicChest = WavStream{};
     gMusicMenu = WavStream{};
+    gMusicVictory = WavStream{};
 }
 
 void AudioSystem::processEvents(uint32_t eventMask, bool bossActive) {
@@ -592,25 +624,31 @@ bool AudioSystem::processEventsEx(uint32_t eventMask, MusicContext musicCtx, uin
         gVoices[slot].priority = isPriority;
     };
 
-    // 1. Trigger generic event SFX (priority-protected for major cues)
+    ++gMixTick;
+    // 1. Trigger generic event SFX (priority-protected for major cues; 2-chunk ~46ms cooldown stops flood clipping)
     for (int i = 9; i >= 0; --i) {
         if (!(eventMask & (1u << i))) continue;
+        if ((i == 0 || i == 1 || i == 7) && (gMixTick - gLastEventTick[i]) < 2u) continue;
+        gLastEventTick[i] = gMixTick;
         int playIdx = i;
         if (!gSfx[playIdx].loaded) {
             if (i == 8) playIdx = 3; // ChestOpen -> Shrine fallback
             if (i == 9) playIdx = 0; // ChestTick -> Hit fallback
         }
-        bool isPrio = (i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7 || i == 8);
+        bool isPrio = (i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 8);
         triggerClip(&gSfx[playIdx], isPrio);
     }
 
-    // 2. Trigger per-weapon SFX (at most one fallback sfx_hit.wav per tick if missing)
+    // 2. Trigger per-weapon SFX (cooldown prevents stacked rapid-fire distortion)
     bool fallbackHitTriggered = false;
     for (int w = 0; w < kMaxWeaponSfx; ++w) {
         if (!(weaponFireMask & (1u << w))) continue;
+        if ((gMixTick - gLastWeaponTick[w]) < 2u) continue;
+        gLastWeaponTick[w] = gMixTick;
         if (gWeaponSfx[w].loaded) {
             triggerClip(&gWeaponSfx[w], false);
-        } else if (!fallbackHitTriggered && gSfx[0].loaded) {
+        } else if (!fallbackHitTriggered && gSfx[0].loaded && (gMixTick - gLastEventTick[0]) >= 2u) {
+            gLastEventTick[0] = gMixTick;
             triggerClip(&gSfx[0], false);
             fallbackHitTriggered = true;
         }
@@ -621,6 +659,8 @@ bool AudioSystem::processEventsEx(uint32_t eventMask, MusicContext musicCtx, uin
     MusicContext resolved = MusicContext::Stage;
     if (musicCtx == MusicContext::Menu && gMusicMenu.valid) {
         wantTrack = &gMusicMenu; resolved = MusicContext::Menu;
+    } else if (musicCtx == MusicContext::Victory && gMusicVictory.valid) {
+        wantTrack = &gMusicVictory; resolved = MusicContext::Victory;
     } else if (musicCtx == MusicContext::Chest && gMusicChest.valid) {
         wantTrack = &gMusicChest; resolved = MusicContext::Chest;
     } else if (musicCtx == MusicContext::Boss && gMusicBoss.valid) {
@@ -635,38 +675,39 @@ bool AudioSystem::processEventsEx(uint32_t eventMask, MusicContext musicCtx, uin
         for (int f = 0; f < kMixFrames; ++f) {
             if (gStreamFramesRead >= gStreamFramesAvail) {
                 if (!refillBgmChunk()) {
-                    gMixBuf[f * 2] = 0;
-                    gMixBuf[f * 2 + 1] = 0;
+                    gAccumBuf[f * 2] = 0;
+                    gAccumBuf[f * 2 + 1] = 0;
                     continue;
                 }
             }
-            int gain = 168; // ~0.65x headroom
+            int gain = 148; // ~0.58x headroom for clean SFX layering
             if (gFadeInFramesLeft > 0) {
                 gain = (gain * (128 - gFadeInFramesLeft)) / 128;
                 --gFadeInFramesLeft;
             }
             int l = gStreamPcm[gStreamFramesRead * 2u];
             int r = gStreamPcm[gStreamFramesRead * 2u + 1u];
-            gMixBuf[f * 2]     = static_cast<int16_t>((l * gain) >> 8);
-            gMixBuf[f * 2 + 1] = static_cast<int16_t>((r * gain) >> 8);
+            gAccumBuf[f * 2]     = (l * gain) >> 8;
+            gAccumBuf[f * 2 + 1] = (r * gain) >> 8;
             ++gStreamFramesRead;
         }
     } else {
-        std::memset(gMixBuf, 0, sizeof(gMixBuf));
+        std::memset(gAccumBuf, 0, sizeof(gAccumBuf));
     }
 
-    // 4. Mix active SFX voices with headroom & saturation clamping
+    // 4. Mix active SFX voices into 32-bit accumulator with soft headroom scaling
+    int activeVoices = 0;
+    for (int v = 0; v < kMaxVoices; ++v) {
+        if (gVoices[v].clip) ++activeVoices;
+    }
+    int voiceGain = (activeVoices <= 2) ? 128 : (activeVoices <= 5 ? 104 : 84);
     for (int v = 0; v < kMaxVoices; ++v) {
         const WavClip* clip = gVoices[v].clip;
         if (!clip) continue;
         size_t cur = gVoices[v].cursor;
         size_t len = clip->samples.size();
         for (int s = 0; s < kMixSamples && cur < len; ++s, ++cur) {
-            int sfxScaled = (static_cast<int>(clip->samples[cur]) * 184) >> 8; // ~0.72x
-            int mixed = static_cast<int>(gMixBuf[s]) + sfxScaled;
-            if (mixed > 32767) mixed = 32767;
-            else if (mixed < -32768) mixed = -32768;
-            gMixBuf[s] = static_cast<int16_t>(mixed);
+            gAccumBuf[s] += (static_cast<int32_t>(clip->samples[cur]) * voiceGain) >> 8;
         }
         if (cur >= len) {
             gVoices[v].clip = nullptr;
@@ -677,9 +718,16 @@ bool AudioSystem::processEventsEx(uint32_t eventMask, MusicContext musicCtx, uin
         }
     }
 
+    // Single final clamp into output PCM buffer
+    for (int s = 0; s < kMixSamples; ++s) {
+        int32_t v = gAccumBuf[s];
+        if (v > 32767) v = 32767;
+        else if (v < -32768) v = -32768;
+        gMixBuf[s] = static_cast<int16_t>(v);
+    }
+
     // Blocks until hardware DMA consumes this chunk (paces audio thread cleanly).
-    sceAudioOutOutput(gMixPort, gMixBuf);
-    return true;
+    return sceAudioOutOutput(gMixPort, gMixBuf) >= 0;
 #else
     (void)eventMask;
     (void)musicCtx;

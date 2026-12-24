@@ -1,4 +1,5 @@
 #include "AssetLoader.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -6,6 +7,33 @@
 #include <string>
 
 namespace ob {
+
+static void normalizeMeshToGroundUnit(MeshData& mesh) {
+    if (mesh.vertices.empty()) return;
+    float minX = mesh.vertices[0].x, maxX = minX;
+    float minY = mesh.vertices[0].y, maxY = minY;
+    float minZ = mesh.vertices[0].z, maxZ = minZ;
+    for (const auto& v : mesh.vertices) {
+        if (v.x < minX) minX = v.x;
+        if (v.x > maxX) maxX = v.x;
+        if (v.y < minY) minY = v.y;
+        if (v.y > maxY) maxY = v.y;
+        if (v.z < minZ) minZ = v.z;
+        if (v.z > maxZ) maxZ = v.z;
+    }
+    float cx = 0.5f * (minX + maxX);
+    float cz = 0.5f * (minZ + maxZ);
+    float sx = maxX - minX;
+    float sy = maxY - minY;
+    float sz = maxZ - minZ;
+    float span = std::max(sy, std::max(sx * 0.85f, sz * 0.85f));
+    float scale = (span > 1e-5f) ? (2.0f / span) : 1.0f;
+    for (auto& v : mesh.vertices) {
+        v.x = (v.x - cx) * scale;
+        v.y = (v.y - minY) * scale;
+        v.z = (v.z - cz) * scale;
+    }
+}
 
 bool AssetLoader::loadOBM(const char* path, MeshData& out) {
     out = MeshData{};
@@ -31,6 +59,7 @@ bool AssetLoader::loadOBM(const char* path, MeshData& out) {
         return false;
     }
 
+    out.vertexCount = static_cast<uint32_t>(out.vertices.size());
     out.loaded = true;
     return true;
 }
@@ -87,8 +116,8 @@ bool AssetLoader::loadOBJ(const char* path, MeshData& out) {
                 }
                 face.push_back(mv);
             }
-            // Fan-triangulate polygons
-            for (size_t i = 1; i + 1 < face.size(); ++i) {
+            // Fan-triangulate polygons (cap at 48,000 verts to match loadOBM safety limit)
+            for (size_t i = 1; i + 1 < face.size() && out.vertices.size() + 3 <= 48000; ++i) {
                 out.vertices.push_back(face[0]);
                 out.vertices.push_back(face[i]);
                 out.vertices.push_back(face[i + 1]);
@@ -96,7 +125,11 @@ bool AssetLoader::loadOBJ(const char* path, MeshData& out) {
         }
     }
     std::fclose(f);
-    out.loaded = !out.vertices.empty();
+    if (!out.vertices.empty()) {
+        normalizeMeshToGroundUnit(out);
+        out.vertexCount = static_cast<uint32_t>(out.vertices.size());
+        out.loaded = true;
+    }
     return out.loaded;
 }
 

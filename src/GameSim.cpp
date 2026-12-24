@@ -34,18 +34,71 @@ int GameSim::randRange(int minV, int maxV) {
     return minV + static_cast<int>(randFloat() * static_cast<float>(maxV - minV + 1)) % (maxV - minV + 1);
 }
 
+static inline float obSmoothstep(float e0, float e1, float x) {
+    float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static inline float terraceHeight(float h, float stepH, float sharpness) {
+    // Quantizes continuous rolling terrain into flat walkable plateaus with steep cliff edges
+    float scaled = h / stepH;
+    float base = std::floor(scaled);
+    float frac = scaled - base;
+    float edge = obSmoothstep(0.5f - sharpness, 0.5f + sharpness, frac);
+    return (base + edge) * stepH;
+}
+
 float GameSim::sampleHeight(float x, float z) const {
     float sx = x + terrainOffX_;
     float sz = z + terrainOffZ_;
+    float edgeDist = std::max(std::fabs(x), std::fabs(z));
+
     if (stage_ == StageId::Forest) {
-        return (std::sin(sx * 0.045f) * std::cos(sz * 0.045f) * 2.2f
-             +  std::sin((sx + sz) * 0.02f) * 1.1f) * terrainAmp_;
+        // Multi-octave hills matching Megabonk's Green Forest plateaus, valleys & passes
+        float broad = std::sin(sx * 0.028f) * std::cos(sz * 0.026f) * 1.0f
+                    + std::sin((sx * 0.7f - sz * 0.7f) * 0.019f) * 0.65f;
+        float mid   = std::sin(sx * 0.062f + 1.3f) * std::cos(sz * 0.058f - 0.8f) * 0.38f;
+        float rawH  = (broad * 7.2f + mid * 2.8f) * terrainAmp_;
+
+        // Gentle grassy rolling surface plus sharp 5.2m terraced brown-dirt cliff ledges
+        float tiered = terraceHeight(rawH, 5.2f, 0.11f);
+        // Ramp mask creates natural walkable slopes & passes connecting adjacent tiers
+        float rampWave = 0.5f + 0.5f * std::sin(sx * 0.036f - sz * 0.041f + 0.7f);
+        float cliffMix = obSmoothstep(0.28f, 0.72f, rampWave);
+        float h = rawH * (1.0f - cliffMix * 0.82f) + tiered * (cliffMix * 0.82f);
+
+        // Soft micro-undulation so plateaus never look like sterile flat planes
+        h += std::sin(sx * 0.14f) * std::cos(sz * 0.13f) * 0.28f;
+
+        // Flatten a clean spawn clearing near (0,0) so runs start on a readable grassy plateau
+        float spawnR = std::sqrt(x * x + z * z);
+        float spawnMask = obSmoothstep(8.0f, 22.0f, spawnR);
+        h *= spawnMask;
+
+        // Enclosing outer cliff walls (matches Megabonk's dramatic grey perimeter mountains)
+        float wallT = obSmoothstep(ARENA_HALF_SIZE - 26.0f, ARENA_HALF_SIZE - 2.0f, edgeDist);
+        h += wallT * wallT * 24.0f;
+        return h;
     } else if (stage_ == StageId::Desert) {
-        return (std::sin(sx * 0.032f + 0.5f) * 3.0f
-             +  std::cos(sz * 0.028f) * 1.8f) * terrainAmp_;
+        // Broad sweeping sand dunes + flat sandstone mesas with steep edges
+        float dune = (std::sin(sx * 0.026f + 0.5f) * 4.4f
+                   +  std::cos(sz * 0.024f) * 3.1f
+                   +  std::sin((sx + sz) * 0.048f) * 1.4f) * terrainAmp_;
+        float mesa = terraceHeight(dune, 5.6f, 0.10f);
+        float mesaMask = obSmoothstep(0.45f, 0.82f, 0.5f + 0.5f * std::cos(sx * 0.022f - sz * 0.029f));
+        float h = dune * (1.0f - mesaMask * 0.70f) + mesa * (mesaMask * 0.70f);
+        float spawnR = std::sqrt(x * x + z * z);
+        h *= obSmoothstep(8.0f, 20.0f, spawnR);
+        float wallT = obSmoothstep(ARENA_HALF_SIZE - 24.0f, ARENA_HALF_SIZE - 2.0f, edgeDist);
+        h += wallT * wallT * 20.0f;
+        return h;
     }
+    // Crypt: stepped stone terraces rising sharply toward outer graveyard walls
     float r = std::sqrt(x * x + z * z);
-    return (r > 70.0f) ? (r - 70.0f) * 0.12f * terrainAmp_ : std::sin(sx * 0.08f) * std::cos(sz * 0.08f) * 0.35f;
+    float raw = (std::sin(sx * 0.055f) * std::cos(sz * 0.055f) * 1.6f) * terrainAmp_;
+    float step = (r > 32.0f) ? terraceHeight((r - 32.0f) * 0.16f, 4.0f, 0.14f) : 0.0f;
+    float wallT = obSmoothstep(ARENA_HALF_SIZE - 22.0f, ARENA_HALF_SIZE - 2.0f, edgeDist);
+    return raw + step * 0.65f + wallT * wallT * 18.0f;
 }
 
 Vec3 GameSim::sampleNormal(float x, float z) const {
@@ -59,7 +112,7 @@ Vec3 GameSim::sampleNormal(float x, float z) const {
 }
 
 bool GameSim::isWaterOrMud(float x, float z) const {
-    if (stage_ == StageId::Forest) return sampleHeight(x, z) < -1.85f;
+    if (stage_ == StageId::Forest) return sampleHeight(x, z) < -4.4f;
     return false;
 }
 
@@ -95,6 +148,8 @@ void GameSim::resetRun(CharId character, StageId stage, int tier) {
     physAccum_ = 0.0f;
     tickCounter_ = 0;
     audioEventMask_ = 0;
+    weaponAudioMask_ = 0;
+    cantAffordTimer_ = 0.0f;
     miniBoss7Triggered_ = false;
     miniBoss2Triggered_ = false;
     swarm6Triggered_ = false;
@@ -1045,12 +1100,34 @@ void GameSim::updatePlayerPhysics(float dt, const InputState& in) {
         player_.vel.y -= gravity * dt;
     }
 
+    Vec3 prevPos = player_.pos;
     player_.pos += player_.vel * dt;
 
     if (player_.pos.x > limit)  { player_.pos.x = limit;  if (player_.vel.x > 0) player_.vel.x = 0; }
     if (player_.pos.x < -limit) { player_.pos.x = -limit; if (player_.vel.x < 0) player_.vel.x = 0; }
     if (player_.pos.z > limit)  { player_.pos.z = limit;  if (player_.vel.z > 0) player_.vel.z = 0; }
     if (player_.pos.z < -limit) { player_.pos.z = -limit; if (player_.vel.z < 0) player_.vel.z = 0; }
+
+    // Block walking straight up sheer cliffs (>1.45m rise above feet) so ramps & jumps matter
+    float maxStepUp = (player_.charId == CharId::Monke && in.jumpHeld) ? 3.2f : 1.45f;
+    float checkY = sampleHeight(player_.pos.x, player_.pos.z);
+    if (checkY > player_.pos.y + maxStepUp) {
+        if (sampleHeight(player_.pos.x, prevPos.z) <= player_.pos.y + maxStepUp) {
+            player_.pos.z = prevPos.z;
+            player_.vel.z = 0.0f;
+        } else if (sampleHeight(prevPos.x, player_.pos.z) <= player_.pos.y + maxStepUp) {
+            player_.pos.x = prevPos.x;
+            player_.vel.x = 0.0f;
+        } else {
+            player_.pos.x = prevPos.x;
+            player_.pos.z = prevPos.z;
+            player_.vel.x = 0.0f;
+            player_.vel.z = 0.0f;
+        }
+        if (player_.charId == CharId::Monke && in.jumpHeld) {
+            player_.vel.y = std::max(player_.vel.y, 8.0f);
+        }
+    }
 
     float groundY = sampleHeight(player_.pos.x, player_.pos.z);
     if (player_.pos.y <= groundY) {
@@ -2084,12 +2161,14 @@ void GameSim::updateStructures(float dt, const InputState& in) {
     activeShrineCharge_ = 0.0f;
     activeShrineIsGold_ = false;
     nearbyPrompt_ = nullptr;
+    if (cantAffordTimer_ > 0.0f) cantAffordTimer_ = std::max(0.0f, cantAffordTimer_ - dt);
     for (int i = 0; i < MAX_STRUCTURES; ++i) {
         if (mode_ != GameMode::Playing) break;
         Structure& s = structures_[i];
         if (!s.active) continue;
         Vec3 d = player_.pos - s.pos;
         float dist = d.lengthXZ();
+        if (s.fxTimer > 0.0f) s.fxTimer = std::max(0.0f, s.fxTimer - dt);
         if (dist < 22.0f) s.discovered = true;
         if (s.completed) continue;
 
@@ -2103,6 +2182,7 @@ void GameSim::updateStructures(float dt, const InputState& in) {
                 if (s.charge >= 1.0f) {
                     s.charge = 1.0f;
                     s.completed = true;
+                    s.fxTimer = 0.75f;
                     shrinesCharged_++;
                     profile_.totalShrinesCharged++;
                     emitAudio(AudioEvent::Shrine);
@@ -2172,6 +2252,11 @@ void GameSim::updateStructures(float dt, const InputState& in) {
             } else if (s.kind == StructureKind::Chest) {
                 bool canOpen = s.isFree || (player_.gold >= player_.chestCost);
                 nearbyPrompt_ = s.isFree ? "SQ: OPEN FREE CHEST" : (canOpen ? "SQ: OPEN CHEST" : "NEED MORE GOLD");
+                if (in.interactPressed && !canOpen) {
+                    cantAffordTimer_ = 1.1f;
+                    cantAffordPos_ = s.pos + Vec3{0.0f, 2.1f, 0.0f};
+                    continue;
+                }
                 if (!(in.interactPressed && canOpen)) continue;
                 int keyN = player_.items[static_cast<int>(ItemId::Key)];
                 bool keyFree = (keyN > 0) && (randFloat() < (0.1f * static_cast<float>(keyN)) / (0.1f * static_cast<float>(keyN) + 1.0f));

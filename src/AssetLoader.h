@@ -14,6 +14,7 @@ static_assert(sizeof(MeshVertex) == 32, "MeshVertex layout mismatch");
 
 struct MeshData {
     std::vector<MeshVertex> vertices;
+    uint32_t vertexCount = 0; // Retained even after CPU vertices are freed on VBO upload
     bool loaded = false;
 };
 

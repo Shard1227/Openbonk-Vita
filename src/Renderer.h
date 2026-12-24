@@ -61,15 +61,15 @@ public:
 
 private:
     void loadOptionalAssets();
-    unsigned int loadOptionalTexture(const char* relativePath);
+    unsigned int loadOptionalTexture(const char* relativePath, uint16_t* outW = nullptr, uint16_t* outH = nullptr);
     void createMeshVbo(const MeshData& mesh, unsigned int& outVbo);
     void createUnitCubeVbo();
     bool tryLoadPair(const char* baseName, MeshData& outMesh, unsigned int& outTexId, unsigned int& outVbo);
     void rebuildTerrainCache(const GameSim& sim, float cx, float cz, float step, float range);
     bool isBehindCamera(const Vec3& pos, float pad) const;
     bool projectWorldToScreen(const Vec3& world, float& outX, float& outY) const;
-    void drawMeshBound(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg = 0.0f, float rollDeg = 0.0f);
-    void drawMeshOrBox(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg = 0.0f, float rollDeg = 0.0f);
+    void drawMeshBound(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg = 0.0f, float rollDeg = 0.0f, float pitchDeg = 0.0f, float squashX = 1.0f, float squashY = 1.0f, float squashZ = 1.0f);
+    void drawMeshOrBox(const MeshData& mesh, unsigned int vbo, unsigned int texId, const Vec3& center, const Vec3& halfExtents, Color4 col, float yawDeg = 0.0f, float rollDeg = 0.0f, float pitchDeg = 0.0f, float squashX = 1.0f, float squashY = 1.0f, float squashZ = 1.0f);
     void pushBox(std::vector<BatchBoxVert>& batch, const Vec3& c, const Vec3& h, Color4 col);
     void pushShadow(const Vec3& pos, float r, uint8_t alpha);
     void pushTranslucentDome(const Vec3& center, float radius, Color4 col);
@@ -107,6 +107,8 @@ private:
     unsigned int tomeIconTexIds_[static_cast<int>(TomeId::COUNT)] = {};
     unsigned int itemIconTexIds_[static_cast<int>(ItemId::COUNT)] = {};
     unsigned int logoTexId_ = 0;
+    uint16_t logoW_ = 0;
+    uint16_t logoH_ = 0;
 
     unsigned int cubeVbo_ = 0;
 
@@ -118,6 +120,7 @@ private:
 
     // Cached terrain vertex array (only rebuilt when crossing grid cells or changing stage/perf mode)
     std::vector<TerrainVert> terrainVerts_;
+    float previewTime_ = 0.0f;
     float terrainCacheX_ = 1e9f;
     float terrainCacheZ_ = 1e9f;
     StageId terrainCacheStage_ = StageId::Forest;

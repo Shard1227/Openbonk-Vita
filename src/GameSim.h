@@ -278,6 +278,7 @@ struct Structure {
     bool completed = false;
     bool discovered = false;
     bool isFree = false;
+    float fxTimer = 0.0f;
 };
 
 struct Offer {
@@ -397,6 +398,8 @@ public:
     float activeShrineCharge() const { return activeShrineCharge_; }
     bool activeShrineIsGold() const { return activeShrineIsGold_; }
     const char* nearbyInteractPrompt() const { return nearbyPrompt_; }
+    float cantAffordTimer() const { return cantAffordTimer_; }
+    const Vec3& cantAffordPos() const { return cantAffordPos_; }
     ProfileSave& profile() { return profile_; }
     const ProfileSave& profile() const { return profile_; }
 
@@ -494,6 +497,8 @@ private:
     float activeShrineCharge_ = 0.0f;
     bool activeShrineIsGold_ = false;
     const char* nearbyPrompt_ = nullptr;
+    float cantAffordTimer_ = 0.0f;
+    Vec3 cantAffordPos_{};
     int maxActiveEnemyIdx_ = -1;
     Offer offers_[3];
 
