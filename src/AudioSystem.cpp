@@ -292,8 +292,9 @@ static bool loadWavUniversal(const char* path, WavClip& out, size_t maxOutBytes,
 
     out.loaded = !out.samples.empty();
     if (out.loaded && logFile) {
-        std::fprintf(logFile, "[AUDIO OK  ] %s (%uHz %uch %ub -> %zu KB)\n",
-                     path, hdr.sampleRate, hdr.channels, hdr.bits, (out.samples.size() * 2u) / 1024u);
+        std::fprintf(logFile, "[AUDIO OK  ] %s (%uHz %uch %ub -> %lu KB)\n",
+                     path, hdr.sampleRate, hdr.channels, hdr.bits,
+                     static_cast<unsigned long>((out.samples.size() * 2u) / 1024u));
     }
     return out.loaded;
 }

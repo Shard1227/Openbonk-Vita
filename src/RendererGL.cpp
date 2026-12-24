@@ -310,9 +310,10 @@ void RendererGL::loadOptionalAssets() {
     for (int i = 0; i < static_cast<int>(AssetSlot::COUNT); ++i) {
         bool ok = tryLoadPair(kSlotNames[i], meshes_[i], texIds_[i], meshVbos_[i]);
         if (alog) {
-            std::fprintf(alog, "[SLOT] %-10s mesh=%s (%zu verts) tex=%s\n",
+            std::fprintf(alog, "[SLOT] %-10s mesh=%s (%lu verts) tex=%s\n",
                          kSlotNames[i], ok ? "OK" : "MISSING",
-                         meshes_[i].vertices.size(), texIds_[i] != 0 ? "OK" : "NONE");
+                         static_cast<unsigned long>(meshes_[i].vertices.size()),
+                         texIds_[i] != 0 ? "OK" : "NONE");
             std::fflush(alog);
         }
     }
@@ -325,9 +326,9 @@ void RendererGL::loadOptionalAssets() {
         std::snprintf(rel, sizeof(rel), "textures/portrait_%s.obt", slug);
         charPortraitTexIds_[c] = loadOptionalTexture(rel);
         if (alog) {
-            std::fprintf(alog, "[CHAR] %-20s mesh=%s (%zu verts) tex=%s portrait=%s\n",
+            std::fprintf(alog, "[CHAR] %-20s mesh=%s (%lu verts) tex=%s portrait=%s\n",
                          kCharAssetNames[c], ok ? "OK" : "MISSING",
-                         charMeshes_[c].vertices.size(),
+                         static_cast<unsigned long>(charMeshes_[c].vertices.size()),
                          charTexIds_[c] != 0 ? "OK" : "NONE",
                          charPortraitTexIds_[c] != 0 ? "OK" : "NONE");
             std::fflush(alog);
